@@ -48,8 +48,14 @@ func apply_skin(skin: Dictionary) -> void:
 	# ТЭКСТУРРЕН
 	
 	# Тело
-	if body_tex: torso.texture = body_tex
-	else: torso.texture = null
+	if body_tex:
+		torso.texture = body_tex
+		# Анимированное тело - горизонтальный спрайт-лист из квадратных кадров.
+		# У однокадровых тел hframes должен быть 1, иначе виден только кусок спрайта.
+		torso.hframes = maxi(1, int(body_tex.get_width() / maxi(body_tex.get_height(), 1)))
+		torso.frame = 0
+	else:
+		torso.texture = null
 
 	# Голова
 	head.position = Vector2(h_pos[0], h_pos[1])
