@@ -5,6 +5,7 @@
 [ext_resource type="Texture2D" uid="uid://3knagose4mmj" path="res://assets/world/vszkoe/tentacls.png" id="2_d1c63"]
 [ext_resource type="Script" uid="uid://bl5hwrkqu8648" path="res://scenes/canvas_layer.gd" id="3_7g83o"]
 [ext_resource type="Script" uid="uid://bsm610je54ese" path="res://scenes/debug_panel.gd" id="5_1lgw5"]
+[ext_resource type="Script" uid="uid://dngcsnf06kn64" path="res://scenes/world_lighting.gd" id="6_hlk0d"]
 
 [sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_32lhk"]
 texture = ExtResource("1_kqs1s")
@@ -39,6 +40,8 @@ texture_region_size = Vector2i(64, 64)
 [sub_resource type="TileSet" id="TileSet_0uv0p"]
 physics_layer_0/collision_layer = 1
 sources/0 = SubResource("TileSetAtlasSource_d1c63")
+
+[sub_resource type="GDScript" id="GDScript_1lgw5"]
 
 [node name="World" type="Node2D" unique_id=2146158296]
 y_sort_enabled = true
@@ -112,12 +115,21 @@ offset_right = 126.0
 text = "Выйти в меню"
 metadata/_edit_use_anchors_ = true
 
+[node name="SleepButton" type="Button" parent="CanvasLayer/UIRoot/Chatroot" unique_id=1751132141]
+layout_mode = 0
+offset_left = 135.0
+offset_top = -31.0
+offset_right = 167.0
+text = "1
+"
+script = SubResource("GDScript_1lgw5")
+
 [node name="PlayerMenu" type="Panel" parent="CanvasLayer/UIRoot" unique_id=2064050536]
 visible = false
-custom_minimum_size = Vector2(150, 100)
+custom_minimum_size = Vector2(150, 132)
 layout_mode = 0
 offset_right = 150.0
-offset_bottom = 100.0
+offset_bottom = 132.0
 mouse_filter = 2
 
 [node name="VBoxContainer" type="VBoxContainer" parent="CanvasLayer/UIRoot/PlayerMenu" unique_id=1919727191]
@@ -131,6 +143,10 @@ grow_vertical = 2
 [node name="MiniGamesButton" type="Button" parent="CanvasLayer/UIRoot/PlayerMenu/VBoxContainer" unique_id=601673494]
 layout_mode = 2
 text = "Мини игры"
+
+[node name="GiftButton" type="Button" parent="CanvasLayer/UIRoot/PlayerMenu/VBoxContainer" unique_id=1337133713]
+layout_mode = 2
+text = "Подарить"
 
 [node name="XOButton" type="Button" parent="CanvasLayer/UIRoot/PlayerMenu/VBoxContainer" unique_id=1638684666]
 visible = false
@@ -332,3 +348,8 @@ text = "Сохранить в JSON"
 
 [node name="Spawner" type="MultiplayerSpawner" parent="." unique_id=2139772997]
 spawn_path = NodePath("..")
+
+[node name="Lighting" type="Node2D" parent="." unique_id=778648922]
+script = ExtResource("6_hlk0d")
+
+[connection signal="pressed" from="CanvasLayer/UIRoot/Chatroot/SleepButton" to="." method="_on_sleep_button_pressed"]
