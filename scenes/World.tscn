@@ -4,6 +4,7 @@
 [ext_resource type="Texture2D" uid="uid://bsfcom7px6i2t" path="res://assets/world/grunt/Untitled 11-09-2026 09-30-23.png" id="1_kqs1s"]
 [ext_resource type="Texture2D" uid="uid://3knagose4mmj" path="res://assets/world/vszkoe/tentacls.png" id="2_d1c63"]
 [ext_resource type="Script" uid="uid://bl5hwrkqu8648" path="res://scenes/canvas_layer.gd" id="3_7g83o"]
+[ext_resource type="Script" uid="uid://bsm610je54ese" path="res://scenes/debug_panel.gd" id="5_1lgw5"]
 [ext_resource type="Script" uid="uid://dngcsnf06kn64" path="res://scenes/world_lighting.gd" id="6_hlk0d"]
 
 [sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_32lhk"]
