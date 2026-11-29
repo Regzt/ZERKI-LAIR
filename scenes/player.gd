@@ -2,6 +2,11 @@ extends CharacterBody2D
 
 const SPEED = 300.0
 
+const RPG_TEXTURE := "res://assets/weapons/rpg.png"
+const FIRE_COOLDOWN := 1.0
+const RESPAWN_TIME := 3.0
+const CANNON_SCALE := 0.5
+
 @export var interact_distance: float = 100.0
 var is_hovered: bool = false 
 
@@ -30,6 +35,22 @@ var emotion_tween: Tween = null
 @onready var chat_bubble = find_child("ChatBubble", true, false)
 @onready var name_label = $NameLabel
 @onready var interact_area = $InteractArea 
+@onready var collision_shape = $CollisionShape2D
+
+# --- РПГ ---
+var is_dead: bool = false
+var _cannon: Node2D = null
+var _cannon_sprite: Sprite2D = null
+var _muzzle: Marker2D = null
+var _cannon_rest := Vector2(9, -5)
+var _cannon_sprite_rest_x := 22.0
+var _aim_angle: float = 0.0
+var _next_fire_time: float = 0.0
+var _aim_net_timer: float = 0.0
+var _last_sent_aim: float = 0.0
+var _spawn_position: Vector2 = Vector2.ZERO
+var _respawn_pending: bool = false
+var _shake_tween: Tween = null
 
 # --- Настройки зума ---
 var zoom_hold_speed: float = 2.0 
@@ -56,6 +77,8 @@ func _ready() -> void:
 		player_id = int(name)
 	
 	is_local = is_multiplayer_authority()
+	_spawn_position = global_position
+	_build_cannon()
 	
 	if is_local:
 		add_to_group("local_player")
@@ -92,6 +115,15 @@ func _ready() -> void:
 	_cache_emotion_visuals()
 
 func _physics_process(delta: float) -> void:
+	if is_dead:
+		velocity = Vector2.ZERO
+		return
+
+	# Пока печатаем в чате — не двигаемся, иначе WASD печатаются и в чат, и в шаги.
+	if chat_bubble and chat_bubble.panel and chat_bubble.panel.visible:
+		velocity = Vector2.ZERO
+		return
+
 	var direction = Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
 	
 	
@@ -125,6 +157,13 @@ func _physics_process(delta: float) -> void:
 	move_and_slide()
 
 func _process(delta: float) -> void:
+	if is_dead:
+		if name_label:
+			name_label.visible = false
+		if chat_bubble and chat_bubble.panel:
+			chat_bubble.panel.visible = false
+		return
+
 	# 1. Прячем ник, когда печатаем в чате
 	if chat_bubble and name_label:
 		name_label.visible = not chat_bubble.panel.visible
@@ -142,6 +181,10 @@ func _process(delta: float) -> void:
 		
 	if camera:
 		camera.zoom = camera.zoom.lerp(target_zoom, delta * zoom_speed)
+
+	# 2.1. Прицеливание РПГ по мыши (только свой игрок)
+	if is_local:
+		_update_aim(delta)
 
 	# 3. Подсветка другого игрока при наведении
 	if is_hovered and not is_local:
@@ -179,6 +222,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		if chat_input:
 			chat_input.grab_focus()
 			get_viewport().set_input_as_handled()
+	
+	# --- СТРЕЛЬБА ИЗ РПГ ---
+	if is_local and not is_dead:
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+			fire_at(get_global_mouse_position())
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F:
+			fire_at(get_global_mouse_position())
+			get_viewport().set_input_as_handled()
+			return
 	
 	# --- КЛАВИШИ ЭМОЦИЙ ---
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -473,3 +527,212 @@ func show_gift(gift_id: String) -> void:
 	t.tween_property(gift_sprite, "modulate:a", 0.0, 0.35).set_delay(2.0)
 	t.tween_property(gift_sprite, "scale", Vector2(0.4, 0.4), 0.35).set_delay(2.0)
 	t.chain().tween_callback(func(): gift_sprite.visible = false)
+
+# ==========================================
+# РПГ
+# ==========================================
+func _build_cannon() -> void:
+	_cannon = Node2D.new()
+	_cannon.name = "Cannon"
+	_cannon.position = _cannon_rest
+	_cannon.z_index = 2
+	add_child(_cannon)
+
+	_cannon_sprite = Sprite2D.new()
+	_cannon_sprite.name = "Body"
+	_cannon_sprite.texture = load(RPG_TEXTURE)
+	_cannon_sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_cannon_sprite.scale = Vector2(CANNON_SCALE, CANNON_SCALE)
+	_cannon_sprite.position = Vector2(_cannon_sprite_rest_x, 0)
+	_cannon.add_child(_cannon_sprite)
+
+	_muzzle = Marker2D.new()
+	_muzzle.name = "Muzzle"
+	# Дуло = правый край спрайта с учётом его масштаба.
+	_muzzle.position = Vector2(_cannon_sprite_rest_x + 32.0 * CANNON_SCALE + 3.0, 0)
+	_cannon.add_child(_muzzle)
+
+func _update_aim(delta: float) -> void:
+	if _cannon == null or is_dead:
+		return
+	var dir := get_global_mouse_position() - _cannon.global_position
+	if dir.length() < 6.0:
+		return
+
+	_aim_angle = dir.angle()
+	_cannon.rotation = lerp_angle(_cannon.rotation, _aim_angle, clampf(delta * 20.0, 0.0, 1.0))
+	if _cannon_sprite:
+		_cannon_sprite.flip_v = absf(_cannon.rotation) > PI * 0.5
+
+	# Не спамим сеть: шлём угол только когда он заметно изменился.
+	_aim_net_timer -= delta
+	if _aim_net_timer > 0.0:
+		return
+	_aim_net_timer = 0.1
+	if absf(angle_difference(_last_sent_aim, _cannon.rotation)) <= 0.06:
+		return
+	_last_sent_aim = _cannon.rotation
+	if multiplayer.has_multiplayer_peer():
+		network_set_aim.rpc(_cannon.rotation)
+
+## Выстрел в мировую точку. Используется и мышью, и тестами.
+func fire_at(target: Vector2) -> void:
+	if is_dead or _cannon == null:
+		return
+
+	var now := Time.get_ticks_msec() / 1000.0
+	if now < _next_fire_time:
+		return
+
+	var dir := target - _cannon.global_position
+	if dir.length() < 4.0:
+		dir = Vector2.from_angle(_cannon.rotation)
+	if dir.length() < 0.01:
+		dir = Vector2.RIGHT
+
+	var angle := dir.angle()
+	_aim_angle = angle
+	_cannon.rotation = angle
+	if _cannon_sprite:
+		_cannon_sprite.flip_v = absf(angle) > PI * 0.5
+
+	_next_fire_time = now + FIRE_COOLDOWN
+	var origin := _muzzle.global_position if _muzzle != null else _cannon.global_position
+	var world := get_tree().current_scene
+	if world != null and world.has_method("request_fire"):
+		world.request_fire(origin, dir.normalized())
+	if multiplayer.has_multiplayer_peer():
+		network_set_aim.rpc(angle)
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func network_set_aim(angle: float) -> void:
+	if _cannon == null:
+		return
+	_cannon.rotation = angle
+	if _cannon_sprite:
+		_cannon_sprite.flip_v = absf(angle) > PI * 0.5
+
+func get_cooldown_ratio() -> float:
+	var now := Time.get_ticks_msec() / 1000.0
+	if now >= _next_fire_time:
+		return 1.0
+	return clampf(1.0 - (_next_fire_time - now) / FIRE_COOLDOWN, 0.0, 1.0)
+
+func play_recoil() -> void:
+	if _cannon_sprite == null:
+		return
+	var t := create_tween()
+	t.tween_property(_cannon_sprite, "position:x", _cannon_sprite_rest_x - 5.0, 0.05)
+	t.tween_property(_cannon_sprite, "position:x", _cannon_sprite_rest_x, 0.16) \
+		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+func is_alive() -> bool:
+	return not is_dead
+
+func die() -> void:
+	if is_dead:
+		return
+	is_dead = true
+	_respawn_pending = false
+	velocity = Vector2.ZERO
+
+	if _cannon:
+		_cannon.visible = false
+	if gift_sprite:
+		gift_sprite.visible = false
+	if gift_sparkles:
+		gift_sparkles.emitting = false
+	if preview:
+		preview.visible = false
+	if name_label:
+		name_label.visible = false
+	if chat_bubble and chat_bubble.panel:
+		chat_bubble.panel.visible = false
+	if collision_shape:
+		collision_shape.set_deferred("disabled", true)
+	if interact_area:
+		interact_area.set_deferred("monitoring", false)
+		interact_area.input_pickable = false
+
+	var world := get_tree().current_scene
+	if world != null and world.has_method("spawn_death_puff"):
+		world.spawn_death_puff(global_position)
+
+	# Респавн запускает только владелец игрока.
+	if is_local:
+		_respawn_pending = true
+		await get_tree().create_timer(RESPAWN_TIME).timeout
+		if not is_inside_tree() or not _respawn_pending:
+			return
+		_respawn_pending = false
+		_respawn()
+
+func revive() -> void:
+	is_dead = false
+	_respawn_pending = false
+	_restore_alive_visuals()
+
+func _restore_alive_visuals() -> void:
+	if _cannon:
+		_cannon.visible = true
+	if preview:
+		preview.visible = true
+		preview.apply_skin(my_skin)
+	if name_label:
+		name_label.visible = true
+	if collision_shape:
+		collision_shape.set_deferred("disabled", false)
+	if interact_area:
+		interact_area.set_deferred("monitoring", true)
+		interact_area.input_pickable = true
+
+	current_emotion = ""
+	if zzz_effect:
+		zzz_effect.visible = false
+	if hearts_effect:
+		hearts_effect.emitting = false
+	if happy_eyes:
+		happy_eyes.visible = false
+	if closed_eyes:
+		closed_eyes.visible = false
+	if preview:
+		var left_eye := preview.get_node_or_null("EyeLeft")
+		var right_eye := preview.get_node_or_null("EyeRight")
+		if left_eye:
+			left_eye.visible = true
+		if right_eye:
+			right_eye.visible = true
+
+func _respawn() -> void:
+	global_position = _spawn_position + Vector2(randf_range(-28.0, 28.0), randf_range(-20.0, 20.0))
+	velocity = Vector2.ZERO
+	if camera and is_instance_valid(camera):
+		camera.reset_smoothing()
+	revive()
+
+	# Короткая вспышка после возрождения.
+	modulate = Color(1.6, 1.6, 1.8, 1.0)
+	var t := create_tween()
+	t.tween_property(self, "modulate", Color(1, 1, 1, 1), 0.4)
+
+	var world := get_tree().current_scene
+	if world != null and world.has_method("request_revive"):
+		world.request_revive()
+
+func shake_camera(strength: float, duration: float) -> void:
+	if camera == null or not is_instance_valid(camera):
+		return
+	if _shake_tween != null and _shake_tween.is_valid():
+		_shake_tween.kill()
+
+	var t := create_tween()
+	_shake_tween = t
+	var steps := 8
+	for i in steps:
+		var falloff := 1.0 - float(i) / float(steps)
+		var offset := Vector2(
+			randf_range(-strength, strength),
+			randf_range(-strength, strength)
+		) * falloff
+		t.tween_property(camera, "offset", offset, duration / float(steps))
+	t.tween_property(camera, "offset", Vector2.ZERO, 0.06)

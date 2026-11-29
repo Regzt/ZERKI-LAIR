@@ -114,15 +114,15 @@
 		},
 		{
 			"clothes_pos": [
-				0.0,
+				1.0,
 				0.0
 			],
 			"clothes_scale": 1.0,
 			"eyes_pos": [
-				-2.0,
+				22.0,
 				1.0
 			],
-			"eyes_scale": 1.0,
+			"eyes_scale": 0.95,
 			"hair_pos": [
 				3.0,
 				-1.0
@@ -136,7 +136,7 @@
 			"hats_rot": 20.0,
 			"hats_scale": 0.85,
 			"head_pos": [
-				0.0,
+				-1.0,
 				2.0
 			],
 			"head_rot": 0.0,

@@ -16,10 +16,31 @@ const GIFTS := [
 
 var _gift_popup: Panel = null
 
+# --- РПГ ---
+const RPG_RANGE := 1600.0
+const RPG_SPEED := 900.0
+const RPG_BLAST_RADIUS := 150.0
+const RPG_COOLDOWN := 1.0
+const RPG_RESPAWN_GRACE := 1.5
+
+var _rpg_last_shot: Dictionary = {}
+var _rpg_dead: Dictionary = {}
+var _rpg_grace: Dictionary = {}
+var _rpg_hud: Panel = null
+var _rpg_bar: ProgressBar = null
+var _death_overlay: ColorRect = null
+var _death_label: Label = null
+var _death_tween: Tween = null
+var _local_player: Node = null
+
 func _ready() -> void:
 	spawner.spawn_function = _custom_spawn
 	print("--- ЗАГРУЗКА МИРА ---")
 	_build_gift_popup()
+	_build_rpg_hud()
+	var chat_log = get_node_or_null("CanvasLayer/UIRoot/Chatroot/ChatLog")
+	if chat_log:
+		chat_log.append_text("[Система]: РПГ готова! ПКМ или F — выстрел, целься мышью.\n")
 	var gift_btn = get_node_or_null("CanvasLayer/UIRoot/PlayerMenu/VBoxContainer/GiftButton")
 	if gift_btn:
 		gift_btn.pressed.connect(_on_gift_button_pressed)
@@ -85,6 +106,10 @@ func despawn_player(id: int) -> void:
 	var player = get_node_or_null(str(id))
 	if player: 
 		player.queue_free()
+
+	_rpg_dead.erase(id)
+	_rpg_grace.erase(id)
+	_rpg_last_shot.erase(id)
 	
 	# Если мы сервер, рассылаем всем клиентам инфу, что игрок отключился
 	if multiplayer.is_server():
@@ -264,6 +289,7 @@ func _on_xo_pressed() -> void:
 
 # --- СЛЕЖЕНИЕ ЗА ИГРОКОМ ---
 func _process(_delta: float) -> void:
+	_update_rpg_hud()
 	var menu = get_node_or_null("CanvasLayer/UIRoot/PlayerMenu")
 	
 	# Если меню открыто и игрок еще существует
@@ -295,3 +321,347 @@ func _on_sleep_button_pressed() -> void:
 	var my_player = get_tree().get_first_node_in_group("local_player")
 	if my_player:
 		my_player.toggle_sleep()
+
+# ==========================================
+# РПГ: СТРЕЛЬБА, ВЗРЫВ, СМЕРТЬ И РЕСПАВН
+# ==========================================
+## Локальный запрос на выстрел: клиент отправляет его серверу,
+## сервер решает, куда попала ракета и кого убило.
+func request_fire(origin: Vector2, dir: Vector2) -> void:
+	if not multiplayer.has_multiplayer_peer():
+		_server_fire(1, origin, dir)
+	elif multiplayer.is_server():
+		_server_fire(multiplayer.get_unique_id(), origin, dir)
+	else:
+		rpc_id(1, "server_fire", origin, dir)
+
+@rpc("any_peer", "reliable")
+func server_fire(origin: Vector2, dir: Vector2) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = multiplayer.get_unique_id()
+	_server_fire(sender_id, origin, dir)
+
+func _server_fire(sender_id: int, origin: Vector2, dir: Vector2) -> void:
+	if _rpg_dead.has(sender_id):
+		return
+	var shooter := get_node_or_null(str(sender_id))
+	if shooter == null or not is_instance_valid(shooter):
+		return
+	if shooter.has_method("is_alive") and not shooter.is_alive():
+		return
+
+	var now := Time.get_ticks_msec() / 1000.0
+	if now - float(_rpg_last_shot.get(sender_id, -100.0)) < RPG_COOLDOWN:
+		return
+	# Защита от телепортированных выстрелов.
+	if origin.distance_to(shooter.global_position) > 500.0:
+		return
+
+	var direction := dir.normalized()
+	if direction == Vector2.ZERO:
+		return
+	_rpg_last_shot[sender_id] = now
+
+	var from := origin
+	var to := from + direction * RPG_RANGE
+	var query := PhysicsRayQueryParameters2D.create(from, to, 1, [shooter.get_rid()])
+	query.collide_with_areas = false
+	# Если ствол уже внутри чужого хитбокса (враг вплотную), рейкаст должен это заметить.
+	query.hit_from_inside = true
+	var hit := get_world_2d().direct_space_state.intersect_ray(query)
+	if not hit.is_empty():
+		to = hit.position
+
+	var travel := clampf(from.distance_to(to) / RPG_SPEED, 0.05, 2.0)
+	_broadcast_rocket(sender_id, from, to, travel)
+	_apply_blast_after(sender_id, to, travel)
+
+func _broadcast_rocket(sender_id: int, from: Vector2, to: Vector2, travel: float) -> void:
+	if multiplayer.has_multiplayer_peer():
+		rocket_fired.rpc(sender_id, from, to, travel)
+	else:
+		rocket_fired(sender_id, from, to, travel)
+
+## Проигрывается на всех клиентах: ракета летит, затем взрывается.
+@rpc("authority", "call_local", "reliable")
+func rocket_fired(sender_id: int, from: Vector2, to: Vector2, travel: float) -> void:
+	var rocket: Node2D = load("res://scenes/rocket.gd").new()
+	rocket.setup(from, to, travel, RPG_BLAST_RADIUS)
+	add_child(rocket)
+	_spawn_muzzle_flash(from, to)
+
+	var shooter := get_node_or_null(str(sender_id))
+	if shooter != null:
+		if shooter.has_method("network_set_aim"):
+			shooter.network_set_aim((to - from).angle())
+		if shooter.has_method("play_recoil"):
+			shooter.play_recoil()
+
+	_shake_after(travel, to)
+
+func _spawn_muzzle_flash(from: Vector2, to: Vector2) -> void:
+	var flash := Sprite2D.new()
+	flash.z_index = 6
+	flash.texture = load("res://assets/emotions/effect/spark.png")
+	flash.material = _additive_material()
+	flash.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	flash.rotation = (to - from).angle()
+	flash.scale = Vector2(1.5, 1.5)
+	flash.modulate = Color(1.0, 0.70, 0.40, 1.0)
+	add_child(flash)
+	flash.global_position = from
+	var t := flash.create_tween()
+	t.set_parallel(true)
+	t.tween_property(flash, "scale", Vector2(2.8, 2.8), 0.12)
+	t.tween_property(flash, "modulate:a", 0.0, 0.16)
+	t.chain().tween_callback(flash.queue_free)
+
+func _shake_after(travel: float, impact: Vector2) -> void:
+	await get_tree().create_timer(travel).timeout
+	if not is_inside_tree():
+		return
+	var p := get_tree().get_first_node_in_group("local_player")
+	if p == null or not is_instance_valid(p):
+		return
+	var dist: float = p.global_position.distance_to(impact)
+	if dist > 700.0:
+		return
+	var strength := clampf(1.0 - dist / 700.0, 0.0, 1.0) * 9.0
+	if p.has_method("shake_camera"):
+		p.shake_camera(strength, 0.3)
+
+func _apply_blast_after(sender_id: int, impact: Vector2, travel: float) -> void:
+	await get_tree().create_timer(travel).timeout
+	if not is_inside_tree():
+		return
+
+	var now := Time.get_ticks_msec() / 1000.0
+	var victims: Array[int] = []
+	for p in get_tree().get_nodes_in_group("players"):
+		if not is_instance_valid(p):
+			continue
+		if int(p.name) == sender_id:
+			continue
+		if p.get("is_dead") == true:
+			continue
+		if float(_rpg_grace.get(int(p.name), 0.0)) > now:
+			continue
+		if p.global_position.distance_to(impact) <= RPG_BLAST_RADIUS:
+			victims.append(int(p.name))
+
+	for victim_id in victims:
+		_rpg_dead[victim_id] = true
+		_broadcast_kill(victim_id, sender_id)
+
+func _broadcast_kill(victim_id: int, attacker_id: int) -> void:
+	if multiplayer.has_multiplayer_peer():
+		kill_player.rpc(victim_id, attacker_id)
+	else:
+		kill_player(victim_id, attacker_id)
+
+@rpc("authority", "call_local", "reliable")
+func kill_player(victim_id: int, attacker_id: int) -> void:
+	var victim := get_node_or_null(str(victim_id))
+	if victim == null:
+		return
+	var attacker := get_node_or_null(str(attacker_id))
+
+	var victim_nick := str(victim_id)
+	var nick := str(victim.get("my_nick"))
+	if not nick.is_empty():
+		victim_nick = nick
+	var attacker_nick := str(attacker_id)
+	if attacker != null:
+		var nick2 := str(attacker.get("my_nick"))
+		if not nick2.is_empty():
+			attacker_nick = nick2
+
+	var chat_log := get_node_or_null("CanvasLayer/UIRoot/Chatroot/ChatLog")
+	if chat_log:
+		chat_log.append_text("[Система]: " + attacker_nick + " разнёс " + victim_nick + " в кровавую смесь 🩸\n")
+
+	if victim.has_method("die"):
+		victim.die()
+
+	if victim_id == multiplayer.get_unique_id():
+		if victim.has_method("shake_camera"):
+			victim.shake_camera(11.0, 0.45)
+		_show_death_overlay()
+		var menu := get_node_or_null("CanvasLayer/UIRoot/PlayerMenu")
+		if menu:
+			menu.visible = false
+		_hide_gift_popup()
+
+func request_revive() -> void:
+	if not multiplayer.has_multiplayer_peer():
+		_rpg_dead.erase(1)
+		player_revived(1)
+	elif multiplayer.is_server():
+		server_revive()
+	else:
+		rpc_id(1, "server_revive")
+
+@rpc("any_peer", "reliable")
+func server_revive() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = multiplayer.get_unique_id()
+	_rpg_dead.erase(sender_id)
+	_rpg_grace[sender_id] = Time.get_ticks_msec() / 1000.0 + RPG_RESPAWN_GRACE
+	_broadcast_revived(sender_id)
+
+func _broadcast_revived(id: int) -> void:
+	if multiplayer.has_multiplayer_peer():
+		player_revived.rpc(id)
+	else:
+		player_revived(id)
+
+@rpc("authority", "call_local", "reliable")
+func player_revived(id: int) -> void:
+	var player := get_node_or_null(str(id))
+	if player != null and player.has_method("revive"):
+		player.revive()
+	if id == multiplayer.get_unique_id():
+		_hide_death_overlay()
+
+func spawn_death_puff(pos: Vector2) -> void:
+	# Игрока разрывает в кровавую смесь: брызги, куски, лужа и вспышка.
+	var gore: Node2D = load("res://scenes/gore.gd").new()
+	gore.name = "Gore"
+	gore.position = pos
+	add_child(gore)
+
+func _additive_material() -> CanvasItemMaterial:
+	var material := CanvasItemMaterial.new()
+	material.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	material.light_mode = CanvasItemMaterial.LIGHT_MODE_UNSHADED
+	return material
+
+# ==========================================
+# HUD РПГ И ЭКРАН СМЕРТИ
+# ==========================================
+func _build_rpg_hud() -> void:
+	var ui_root := get_node_or_null("CanvasLayer/UIRoot")
+	if ui_root == null:
+		return
+
+	_death_overlay = ColorRect.new()
+	_death_overlay.name = "DeathOverlay"
+	_death_overlay.color = Color(0.55, 0.02, 0.10, 0.0)
+	_death_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_death_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	ui_root.add_child(_death_overlay)
+
+	_death_label = Label.new()
+	_death_label.name = "DeathLabel"
+	_death_label.text = "ВАС РАЗНЕСЛО ИЗ РПГ"
+	_death_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_death_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_death_label.add_theme_font_size_override("font_size", 34)
+	_death_label.add_theme_color_override("font_color", Color(1, 1, 1, 1))
+	_death_label.add_theme_color_override("font_outline_color", Color(0.15, 0.02, 0.04, 1))
+	_death_label.add_theme_constant_override("outline_size", 8)
+	_death_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_death_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	_death_label.offset_left = -320.0
+	_death_label.offset_top = -40.0
+	_death_label.offset_right = 320.0
+	_death_label.offset_bottom = 40.0
+	_death_label.modulate.a = 0.0
+	ui_root.add_child(_death_label)
+
+	var panel := Panel.new()
+	panel.name = "RPGHud"
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+	panel.offset_left = -224.0
+	panel.offset_top = -84.0
+	panel.offset_right = -14.0
+	panel.offset_bottom = -14.0
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.11, 0.08, 0.16, 0.82)
+	style.border_color = Color(0.78, 0.50, 0.90, 0.9)
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(8)
+	style.set_content_margin_all(6)
+	panel.add_theme_stylebox_override("panel", style)
+	ui_root.add_child(panel)
+
+	var icon := TextureRect.new()
+	icon.name = "Icon"
+	icon.texture = load("res://assets/weapons/rpg.png")
+	icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.position = Vector2(8, 7)
+	icon.size = Vector2(112, 56)
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(icon)
+
+	var label := Label.new()
+	label.name = "Hint"
+	label.text = "РПГ\nПКМ / F"
+	label.add_theme_font_size_override("font_size", 12)
+	label.add_theme_color_override("font_color", Color(1, 1, 1, 1))
+	label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 1))
+	label.add_theme_constant_override("outline_size", 3)
+	label.position = Vector2(124, 7)
+	label.size = Vector2(82, 42)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(label)
+
+	_rpg_bar = ProgressBar.new()
+	_rpg_bar.name = "Cooldown"
+	_rpg_bar.show_percentage = false
+	_rpg_bar.max_value = 1.0
+	_rpg_bar.value = 1.0
+	_rpg_bar.position = Vector2(124, 52)
+	_rpg_bar.size = Vector2(82, 6)
+	_rpg_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color(0.05, 0.04, 0.08, 0.9)
+	bg.set_corner_radius_all(3)
+	_rpg_bar.add_theme_stylebox_override("background", bg)
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = Color(0.85, 0.35, 0.55, 1.0)
+	fill.set_corner_radius_all(3)
+	_rpg_bar.add_theme_stylebox_override("fill", fill)
+	panel.add_child(_rpg_bar)
+	_rpg_hud = panel
+
+func _update_rpg_hud() -> void:
+	if _rpg_bar == null:
+		return
+	if _local_player == null or not is_instance_valid(_local_player):
+		_local_player = get_tree().get_first_node_in_group("local_player")
+	if _local_player != null and _local_player.has_method("get_cooldown_ratio"):
+		_rpg_bar.value = _local_player.get_cooldown_ratio()
+
+func _show_death_overlay() -> void:
+	if _death_label == null or _death_overlay == null:
+		return
+	if _death_tween != null and _death_tween.is_valid():
+		_death_tween.kill()
+	_death_label.modulate.a = 0.0
+	_death_overlay.color.a = 0.0
+
+	var t := create_tween()
+	_death_tween = t
+	t.tween_property(_death_label, "modulate:a", 1.0, 0.15)
+	t.parallel().tween_property(_death_overlay, "color:a", 0.28, 0.15)
+	t.tween_interval(1.7)
+	t.tween_property(_death_label, "modulate:a", 0.0, 0.45)
+	t.parallel().tween_property(_death_overlay, "color:a", 0.0, 0.45)
+
+func _hide_death_overlay() -> void:
+	if _death_tween != null and _death_tween.is_valid():
+		_death_tween.kill()
+	if _death_label != null:
+		_death_label.modulate.a = 0.0
+	if _death_overlay != null:
+		_death_overlay.color.a = 0.0
