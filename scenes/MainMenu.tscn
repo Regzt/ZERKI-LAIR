@@ -111,6 +111,20 @@ custom_minimum_size = Vector2(0, 52)
 layout_mode = 2
 text = "Подключиться"
 
+[node name="RecentLabel" type="Label" parent="Margin/MainVBox/Body/RightPanel" unique_id=1439422988]
+layout_mode = 2
+text = "Недавние IP"
+
+[node name="RecentScroll" type="ScrollContainer" parent="Margin/MainVBox/Body/RightPanel" unique_id=1439422989]
+layout_mode = 2
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="RecentList" type="VBoxContainer" parent="Margin/MainVBox/Body/RightPanel/RecentScroll" unique_id=1439422990]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 6
+
 [node name="Spacer" type="Control" parent="Margin/MainVBox/Body/RightPanel" unique_id=156116888]
 layout_mode = 2
 size_flags_vertical = 3

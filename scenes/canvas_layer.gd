@@ -50,10 +50,20 @@ var xo_p1_id: int = -1
 var xo_p2_id: int = -1 
 var xo_turn: int = 1 
 var xo_active: bool = false
+var current_inviter_id: int = -1
 
 # ПРИГЛАШЕНИЕ 
 @rpc("any_peer", "reliable")
 func receive_invite(inviter_id: int, inviter_name: String) -> void:
+	
+	# --- ПРОВЕРКА: ЕСЛИ МЫ УЖЕ ИГРАЕМ, АВТОМАТИЧЕСКИ ОТКАЗЫВАЕМ ---
+	if xo_active:
+		# Отправляем отправителю сообщение, что мы заняты
+		rpc_id(inviter_id, "invite_busy_reply")
+		return
+		
+	current_inviter_id = inviter_id
+	
 	var popup = $UIRoot/InvitePopup
 	if popup:
 		popup.visible = true
@@ -110,12 +120,25 @@ func server_start_xo(p1_id: int, p2_id: int) -> void:
 # ОТКРЫТИЕ ЭКРАНА 
 @rpc("any_peer", "call_local", "reliable")
 func start_xo_client(p1_id: int, p2_id: int) -> void:
+	var my_id = multiplayer.get_unique_id()
+	var is_playing = (my_id == p1_id or my_id == p2_id)
+	var is_server = multiplayer.is_server()
+	
+	# Если мы просто зритель (не играем и не сервер), мы вообще игнорируем эту игру
+	if not is_playing and not is_server:
+		return
+		
+	# Сервер и игроки запоминают данные игры
 	xo_p1_id = p1_id
 	xo_p2_id = p2_id
 	xo_turn = 1
 	xo_active = true
 	xo_board = PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0, 0])
 	
+	# Если мы не играем (то есть мы сервер, но зритель), панель не открываем
+	if not is_playing:
+		return
+		
 	var panel = get_node_or_null("UIRoot/XO_GamePanel")
 	if not panel: return
 	
@@ -142,7 +165,6 @@ func start_xo_client(p1_id: int, p2_id: int) -> void:
 		for connection in close_btn.pressed.get_connections():
 			close_btn.pressed.disconnect(connection.callable)
 		close_btn.pressed.connect(_on_close_xo)
-
 # КЛИК ПО КЛЕТКЕ 
 func _on_cell_pressed(index: int) -> void:
 	var my_id = multiplayer.get_unique_id()
@@ -169,10 +191,11 @@ func server_make_move(index: int) -> void:
 
 @rpc("any_peer", "call_local", "reliable")
 func sync_board(new_board: PackedInt32Array, next_turn: int) -> void:
+	if not xo_active: return # Зрители игнорируют обновление
+	
 	xo_board = new_board
 	xo_turn = next_turn
 	update_board_ui()
-
 # ОБНОВЛЕНИЕ UI 
 func update_board_ui() -> void:
 	var panel = get_node_or_null("UIRoot/XO_GamePanel")
@@ -225,11 +248,12 @@ func check_win() -> void:
 
 @rpc("any_peer", "call_local", "reliable")
 func end_game(winner: int) -> void:
+	if not xo_active: return # Зрители игнорируют
 	xo_active = false
+	
 	var my_id = multiplayer.get_unique_id()
 	var turn_label = $UIRoot/XO_GamePanel/VBoxContainer/TurnLabel
 	
-	# ДОБАВИЛ СООБЩЕНИЯ В ЧАТ О РЕЗУЛЬТАТЕ
 	if winner == 0: 
 		turn_label.text = "Ничья! 🤝"
 		$UIRoot/Chatroot/ChatLog.append_text("[Система]: Ничья\n")
@@ -242,7 +266,6 @@ func end_game(winner: int) -> void:
 		
 	await get_tree().create_timer(3.0).timeout
 	$UIRoot/XO_GamePanel.visible = false
-
 # ВЫХОД ИЗ ИГРЫ
 func _on_close_xo() -> void:
 	if multiplayer.is_server():
@@ -257,6 +280,154 @@ func server_cancel_xo() -> void:
 
 @rpc("any_peer", "call_local", "reliable")
 func cancel_xo_client() -> void:
+	if not xo_active: return # Зрители игнорируют
+	
 	xo_active = false
 	$UIRoot/XO_GamePanel.visible = false
 	$UIRoot/Chatroot/ChatLog.append_text("[Система]: Игра завершена\n")
+# Вызывается, когда сервер сообщает, что кто-то отключился
+func on_player_disconnected(id: int) -> void:
+	# 1. Проверяем окно приглашения (если отключился тот, кто приглашал)
+	if id == current_inviter_id and $UIRoot/InvitePopup.visible:
+		$UIRoot/InvitePopup.visible = false
+		$UIRoot/Chatroot/ChatLog.append_text("[Система]: Игрок, отправивший приглашение, отключился. 😢\n")
+		current_inviter_id = -1
+
+	# 2. Проверяем игру в XO (если отключился один из игроков в сессии)
+	if xo_active and (id == xo_p1_id or id == xo_p2_id):
+		xo_active = false
+		$UIRoot/XO_GamePanel.visible = false
+		$UIRoot/Chatroot/ChatLog.append_text("[Система]: Противник отключился. Игра в крестики-нолики завершена. 🏳️\n")
+		xo_p1_id = -1
+		xo_p2_id = -1
+
+func _process(_delta: float) -> void:
+	var my_player = get_tree().get_first_node_in_group("local_player")
+	if not my_player: return
+	var max_dist = 400.0 # Максимальное расстояние (можешь изменить по вкусу)
+	
+	# 1. Проверяем, не убежал ли тот, кто нас пригласил
+	var popup = $UIRoot/InvitePopup
+	if popup.visible and current_inviter_id != -1:
+		var inviter = get_tree().current_scene.get_node_or_null(str(current_inviter_id))
+		if inviter:
+			var dist = my_player.global_position.distance_to(inviter.global_position)
+			if dist > max_dist:
+				popup.visible = false
+				current_inviter_id = -1
+				$UIRoot/Chatroot/ChatLog.append_text("[Система]: Приглашение отменено, так как игрок ушел слишком далеко.\n")
+		else:
+			# Если игрок вообще исчез
+			popup.visible = false
+			current_inviter_id = -1
+			
+	# 2. Проверяем, не разошлись ли игроки во время партии в XO
+	if xo_active:
+		var p1 = get_tree().current_scene.get_node_or_null(str(xo_p1_id))
+		var p2 = get_tree().current_scene.get_node_or_null(str(xo_p2_id))
+		if p1 and p2:
+			var dist_game = p1.global_position.distance_to(p2.global_position)
+			if dist_game > max_dist:
+				# Если мы сервер, отменяем игру для всех
+				if multiplayer.is_server():
+					cancel_xo_client.rpc()
+				else:
+					rpc_id(1, "server_cancel_xo")
+		elif not p1 or not p2:
+			# Если один из игроков исчез, тоже закрываем
+			if multiplayer.is_server():
+				cancel_xo_client.rpc()
+			else:
+				rpc_id(1, "server_cancel_xo")
+# Вызывается, если мы попытались пригласить игрока, который уже играет
+@rpc("any_peer", "reliable")
+
+func invite_busy_reply() -> void:
+	$UIRoot/Chatroot/ChatLog.append_text("[Система]: Игрок занят другой игрой и не может принять приглашение. ⛔\n")
+
+# ==========================================
+# ПОДАРКИ
+# ==========================================
+const GIFT_NAMES := {
+	"flower": "Цветок",
+	"heart": "Сердечко",
+	"star": "Звёздочка",
+	"gingerbread": "Пряник",
+}
+
+## Локальный запрос на подарок: клиент отправляет его серверу,
+## сервер рассылает всем уже готовое событие.
+func request_gift(target_id: int, gift_id: String) -> void:
+	if not GIFT_NAMES.has(gift_id):
+		return
+	if not multiplayer.has_multiplayer_peer():
+		# Одиночная игра: сеть не нужна, показываем подарок сразу.
+		_deliver_gift(multiplayer.get_unique_id(), target_id, gift_id)
+	elif multiplayer.is_server():
+		server_gift(target_id, gift_id)
+	else:
+		rpc_id(1, "server_gift", target_id, gift_id)
+
+@rpc("any_peer", "call_local", "reliable")
+func server_gift(target_id: int, gift_id: String) -> void:
+	if not multiplayer.is_server():
+		return
+	if not GIFT_NAMES.has(gift_id):
+		return
+
+	var sender_id := multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = multiplayer.get_unique_id()
+	var world: Node = get_parent()
+	if world == null:
+		return
+	var sender = world.get_node_or_null(str(sender_id))
+	var target = world.get_node_or_null(str(target_id))
+	if sender == null or target == null:
+		return
+
+	var sender_nick := str(sender.my_nick)
+	if sender_nick.is_empty():
+		sender_nick = str(sender_id)
+	var target_nick := str(target.my_nick)
+	if target_nick.is_empty():
+		target_nick = str(target_id)
+
+	# Остальным игрокам, а себе применяем напрямую (call_local не нужен).
+	gift_received.rpc(sender_nick, target_nick, target_id, gift_id)
+	_apply_gift(sender_nick, target_nick, target_id, gift_id)
+
+## Готовит ники отправителя и получателя и передаёт событие всем.
+func _deliver_gift(sender_id: int, target_id: int, gift_id: String) -> void:
+	var world: Node = get_parent()
+	if world == null:
+		return
+	var sender = world.get_node_or_null(str(sender_id))
+	var target = world.get_node_or_null(str(target_id))
+	if sender == null or target == null:
+		return
+
+	var sender_nick := str(sender.my_nick)
+	if sender_nick.is_empty():
+		sender_nick = str(sender_id)
+	var target_nick := str(target.my_nick)
+	if target_nick.is_empty():
+		target_nick = str(target_id)
+
+	_apply_gift(sender_nick, target_nick, target_id, gift_id)
+
+@rpc("any_peer", "reliable")
+func gift_received(sender_nick: String, target_nick: String, target_id: int, gift_id: String) -> void:
+	_apply_gift(sender_nick, target_nick, target_id, gift_id)
+
+## Показывает подарок над головой получателя и пишет строку в чат.
+func _apply_gift(sender_nick: String, target_nick: String, target_id: int, gift_id: String) -> void:
+	var item_name: String = GIFT_NAMES.get(gift_id, "Подарок")
+	$UIRoot/Chatroot/ChatLog.append_text("[" + sender_nick + "] подарил [" + target_nick + "] (" + item_name + ")\n")
+
+	var world: Node = get_parent()
+	if world == null:
+		return
+	var target = world.get_node_or_null(str(target_id))
+	if target != null and target.has_method("show_gift"):
+		target.show_gift(gift_id)

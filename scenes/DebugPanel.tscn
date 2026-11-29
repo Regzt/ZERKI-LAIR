@@ -1,0 +1,78 @@
+[gd_scene format=3 uid="uid://cq3n7x1k5m2va"]
+
+[ext_resource type="Script" uid="uid://bsm610je54ese" path="res://scenes/debug_panel.gd" id="1_script"]
+
+[node name="DebugPanel" type="Panel" unique_id=1953636184]
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 8.0
+offset_top = -288.0
+offset_right = 266.0
+offset_bottom = -8.0
+grow_vertical = 0
+mouse_filter = 2
+script = ExtResource("1_script")
+
+[node name="VBoxContainer" type="VBoxContainer" parent="." unique_id=940219568]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 8.0
+offset_top = 8.0
+offset_right = -8.0
+offset_bottom = -8.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Title" type="Label" parent="VBoxContainer" unique_id=1728394051]
+layout_mode = 2
+text = "Debug: позиции деталей"
+horizontal_alignment = 1
+
+[node name="PartSelector" type="OptionButton" parent="VBoxContainer" unique_id=1300494695]
+layout_mode = 2
+item_count = 6
+selected = 0
+popup/item_0/text = "hats"
+popup/item_0/id = 0
+popup/item_1/text = "heads"
+popup/item_1/id = 1
+popup/item_2/text = "eyes"
+popup/item_2/id = 2
+popup/item_3/text = "tail"
+popup/item_3/id = 3
+popup/item_4/text = "clothes"
+popup/item_4/id = 4
+popup/item_5/text = "hair"
+popup/item_5/id = 5
+
+[node name="Label" type="Label" parent="VBoxContainer" unique_id=817122028]
+layout_mode = 2
+text = "X:"
+
+[node name="SpinX" type="SpinBox" parent="VBoxContainer" unique_id=1342856669]
+layout_mode = 2
+min_value = -512.0
+max_value = 512.0
+step = 1.0
+
+[node name="Label2" type="Label" parent="VBoxContainer" unique_id=1199656608]
+layout_mode = 2
+text = "Y:"
+
+[node name="SpinY" type="SpinBox" parent="VBoxContainer" unique_id=2020321312]
+layout_mode = 2
+min_value = -512.0
+max_value = 512.0
+step = 1.0
+
+[node name="PositionLabel" type="Label" parent="VBoxContainer" unique_id=1938457260]
+layout_mode = 2
+text = "Позиция: (0, 0)"
+horizontal_alignment = 1
+
+[node name="SaveJsonButton" type="Button" parent="VBoxContainer" unique_id=660230874]
+layout_mode = 2
+text = "Сохранить в JSON"
