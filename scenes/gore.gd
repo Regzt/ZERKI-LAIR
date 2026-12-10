@@ -12,12 +12,13 @@ var _age: float = 0.0
 func _ready() -> void:
 	z_index = 3
 	scale = Vector2(1.25, 1.25)
+	var pscale := GameSettings.get_particle_scale()
 	var blob := _make_blob(8, BLOOD_COLOR, BLOOD_DARK)
 	var chunk := _make_gib(7)
 	var soft := _make_soft_dot(64)
 
 	# 1. Лужа крови: несколько неровных пятен, чтобы это была клякса, а не круг.
-	for i in 4:
+	for i in maxi(2, int(round(4.0 * pscale))):
 		var pool := Sprite2D.new()
 		pool.name = "Pool"
 		pool.texture = blob
@@ -37,7 +38,7 @@ func _ready() -> void:
 	# 2. Брызги во все стороны.
 	var spray := CPUParticles2D.new()
 	spray.name = "Spray"
-	spray.amount = 48
+	spray.amount = maxi(12, int(round(48.0 * pscale)))
 	spray.lifetime = 0.9
 	spray.one_shot = true
 	spray.explosiveness = 1.0
@@ -59,7 +60,7 @@ func _ready() -> void:
 	add_child(spray)
 
 	# 3. Крупные куски разлетаются и падают на землю.
-	for i in 10:
+	for i in maxi(4, int(round(10.0 * pscale))):
 		var gib := Sprite2D.new()
 		gib.texture = chunk
 		gib.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST

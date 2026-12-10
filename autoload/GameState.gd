@@ -1,8 +1,19 @@
 extends Node
 
+signal coins_changed(coins: int)
+
 #   ДАННЫЕ ИГРОКА  
 var nickname: String = ""
 var shake_strength: float = 6.0
+
+# --- ДЕНЬГИ ---
+## Стартовый баланс нового игрока. Можно менять здесь.
+const STARTING_COINS := 100
+## Сохранять ли баланс монет в профиль.
+## Пока выключено: деньги живут только в текущей сессии.
+## Для будущих версий достаточно поставить true.
+const SAVE_COINS := false
+var coins: int = STARTING_COINS
 
 # Индексы выбранных деталей (по умолчанию 0)
 var skin: Dictionary = {
@@ -17,9 +28,54 @@ var skin: Dictionary = {
 
 # НАСТРОЙКИ СЕТИ
 const PORT := 8910
+# UDP-порт автопоиска хостов в локальной сети (не занят игровым ENet).
+const DISCOVERY_PORT := 8912
+
+# IPv4-адреса этой машины, которые можно показать второму игроку.
+# Сначала обычные LAN-адреса, затем link-local (169.254.x.x) и Radmin VPN.
+func get_local_ipv4_addresses() -> Array[String]:
+	var result: Array[String] = []
+	for raw in IP.get_local_addresses():
+		var ip := String(raw)
+		if ip.is_empty() or ip.contains(":") or ip == "0.0.0.0" or ip.begins_with("127."):
+			continue
+		if not result.has(ip):
+			result.append(ip)
+	result.sort_custom(func(a: String, b: String) -> bool:
+		return _ipv4_rank(a) < _ipv4_rank(b)
+	)
+	return result
+
+func _ipv4_rank(ip: String) -> int:
+	if ip.begins_with("192.168."):
+		return 0
+	if ip.begins_with("10."):
+		return 1
+	if ip.begins_with("172."):
+		var parts := ip.split(".")
+		if parts.size() == 4:
+			var second := int(parts[1])
+			if second >= 16 and second <= 31:
+				return 2
+	if ip.begins_with("169.254."):
+		return 3
+	if ip.begins_with("26."):
+		return 9
+	return 5
+
+# Первый адрес, который с большой вероятностью виден второй машине по кабелю.
+func get_primary_lan_ip() -> String:
+	var addresses := get_local_ipv4_addresses()
+	for ip in addresses:
+		if not ip.begins_with("26.") and not ip.begins_with("169.254."):
+			return ip
+	return addresses[0] if not addresses.is_empty() else ""
 
 # ПУТИ К ФАЙЛАМ
-const PARTS_CONFIG_PATH := "res://character_parts.json"
+# res:// доступен только для чтения в собранной игре, поэтому изменения
+# конфигурации деталей сохраняются в user://, а в редакторе — обратно в проект.
+const DEFAULT_PARTS_CONFIG_PATH := "res://data/character_parts.json"
+const USER_PARTS_CONFIG_PATH := "user://character_parts.json"
 const SAVE_PATH := "user://character_save.json"
 const RECENT_IPS_PATH := "user://recent_ips.json"
 
@@ -40,40 +96,58 @@ func _ready() -> void:
 
 # ЗАГРУЗКА КОНФИГУРАЦИИ ДЕТАЛЕЙ
 func load_parts_config() -> void:
-	# Проверяем, существует ли файл
-	if not FileAccess.file_exists(PARTS_CONFIG_PATH):
-		print("ОШИБКА: Файл конфигурации не найден по пути: ", PARTS_CONFIG_PATH)
-		return
+	var path := _parts_config_read_path()
+	if not _load_parts_file(path) and path != DEFAULT_PARTS_CONFIG_PATH:
+		push_warning("GameState: не удалось прочитать %s, берём стандартный конфиг." % path)
+		_load_parts_file(DEFAULT_PARTS_CONFIG_PATH)
 
-	# Открываем и читаем файл
-	var file = FileAccess.open(PARTS_CONFIG_PATH, FileAccess.READ)
-	if not file:
-		print("ОШИБКА: Не удалось открыть файл конфигурации.")
-		return
+func _parts_config_read_path() -> String:
+	if not OS.has_feature("editor") and FileAccess.file_exists(USER_PARTS_CONFIG_PATH):
+		return USER_PARTS_CONFIG_PATH
+	return DEFAULT_PARTS_CONFIG_PATH
 
-	var json_string = file.get_as_text()
-	file.close() # Обязательно закрываем файл
+func _parts_config_write_path() -> String:
+	# В редакторе сохраняем прямо в проект, в собранной игре — в user://.
+	return DEFAULT_PARTS_CONFIG_PATH if OS.has_feature("editor") else USER_PARTS_CONFIG_PATH
 
-	# Парсим JSON
-	var json = JSON.new()
-	var error = json.parse(json_string)
+func _load_parts_file(path: String) -> bool:
+	if not FileAccess.file_exists(path):
+		push_warning("GameState: файл конфигурации не найден: " + path)
+		return false
 
-	if error == OK:
-		parts_db = json.data
-		print("УСПЕХ: Конфигурация деталей персонажа загружена. Доступные категории: ", parts_db.keys())
-	else:
-		print("ОШИБКА JSON: ", json.get_error_message(), " в строке ", json.get_error_line())
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		push_warning("GameState: не удалось открыть файл конфигурации: " + path)
+		return false
+
+	var json_string := file.get_as_text()
+	file.close()
+
+	var json := JSON.new()
+	var error := json.parse(json_string)
+	if error != OK:
+		push_warning("GameState: ошибка JSON в %s: %s (строка %d)" % [
+			path, json.get_error_message(), json.get_error_line()
+		])
+		return false
+	if not json.data is Dictionary:
+		push_warning("GameState: ожидался объект JSON в " + path)
+		return false
+
+	parts_db = json.data
+	return true
 
 # СОХРАНЕНИЕ КОНФИГУРАЦИИ ДЕТАЛЕЙ (позиции, размеры и повороты)
 func save_parts_config() -> void:
-	var file = FileAccess.open(PARTS_CONFIG_PATH, FileAccess.WRITE)
+	var path := _parts_config_write_path()
+	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
-		push_error("ОШИБКА: Не удалось открыть файл конфигурации для записи: " + PARTS_CONFIG_PATH)
+		push_error("GameState: не удалось открыть файл конфигурации для записи: " + path)
 		return
 
 	file.store_string(JSON.stringify(parts_db, "\t"))
 	file.close()
-	print("Позиции, размеры и повороты деталей сохранены в ", PARTS_CONFIG_PATH)
+	print("Позиции, размеры и повороты деталей сохранены в ", path)
 
 # --- НЕДАВНИЕ IP-АДРЕСА ---
 
@@ -168,9 +242,34 @@ func _trim_recent_ips() -> void:
 		if not removed:
 			break
 
+# --- ДЕНЬГИ ---
+func add_coins(amount: int) -> void:
+	if amount == 0:
+		return
+	coins = maxi(0, coins + amount)
+	coins_changed.emit(coins)
+	if SAVE_COINS:
+		save_profile()
+
+func spend_coins(amount: int) -> bool:
+	if amount <= 0:
+		return true
+	if coins < amount:
+		return false
+	coins -= amount
+	coins_changed.emit(coins)
+	if SAVE_COINS:
+		save_profile()
+	return true
+
+func get_coins() -> int:
+	return coins
+
 # СБРОС ДАННЫХ
 func reset() -> void:
 	nickname = ""
+	coins = STARTING_COINS
+	coins_changed.emit(coins)
 	skin = {
 		"body_index": 0,
 		"head_index": 0,
@@ -187,6 +286,9 @@ func save_profile() -> void:
 		"nickname": nickname,
 		"skin": skin
 	}
+	# Монеты не пишем в профиль, пока сохранение денег отключено.
+	if SAVE_COINS:
+		data["coins"] = coins
 
 	# Превращаем словарь в красивую JSON-строку
 	var json_string = JSON.stringify(data, "\t")
@@ -213,9 +315,18 @@ func load_profile() -> void:
 		var json = JSON.new()
 		if json.parse(json_string) == OK:
 			var data = json.data
-			# Загружаем ник и скин
-			nickname = data.get("nickname", "")
-			skin = data.get("skin", skin)
+			if not data is Dictionary:
+				push_warning("GameState: файл профиля повреждён — ожидался объект JSON.")
+				return
+			# Загружаем ник и скин. Деньги не трогаем, пока SAVE_COINS отключён.
+			nickname = str(data.get("nickname", ""))
+			var loaded_skin = data.get("skin", skin)
+			if loaded_skin is Dictionary:
+				skin = loaded_skin
+			if SAVE_COINS:
+				coins = maxi(0, int(data.get("coins", STARTING_COINS)))
+			else:
+				coins = STARTING_COINS
 			print("Персонаж успешно загружен!")
 	else:
 		print("ОШИБКА: Не удалось открыть файл сохранения.")

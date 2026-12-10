@@ -7,6 +7,22 @@ const FIRE_COOLDOWN := 1.0
 const RESPAWN_TIME := 3.0
 const CANNON_SCALE := 0.5
 
+# --- Рывок и парирование ---
+const DASH_SPEED := 1500.0
+const DASH_TIME := 0.16
+const DASH_COOLDOWN := 5.0
+const PARRY_COOLDOWN := 1.6
+## Слой стенок арены: призрак проходит сквозь всё, кроме них.
+const ARENA_WALL_LAYER := 16
+
+## Шейдер, который прячет тело ниже уровня воды (омут рождения).
+const WATER_CLIP_SHADER := preload("res://shaders/water_clip.gdshader")
+## Срез держится в пределах ±8 мировых пикселей от центра тела.
+## Так погружение всегда выглядит как треть–половина, независимо
+## от размера чаши и того, где именно в ней стоит игрок.
+const WATER_SINK_MAX_CUT := -8.0
+const WATER_SINK_MIN_CUT := 8.0
+
 @export var interact_distance: float = 100.0
 var is_hovered: bool = false 
 
@@ -24,10 +40,15 @@ const GIFT_ASSETS := {
 	"gingerbread": "res://assets/gifts/gingerbread.png",
 }
 
+# Эмоции для тёплых тел (оранжевый монстрик): глаз нарисован в самом теле.
+const WARM_EYES_HAPPY := preload("res://assets/emotions/sprite/eyes_happy_warm.png")
+const WARM_EYES_CLOSED := preload("res://assets/emotions/sprite/eyes_closed_warm.png")
+
 var _gift_tween: Tween = null
 
 var current_emotion: String = "" # Может быть "", "sleep", "happy"
 var emotion_tween: Tween = null 
+var pose_tween: Tween = null
 
 @onready var anim_player = $CharacterSprite/AnimationPlayer
 @onready var camera = $Camera2D
@@ -36,6 +57,8 @@ var emotion_tween: Tween = null
 @onready var name_label = $NameLabel
 @onready var interact_area = $InteractArea 
 @onready var collision_shape = $CollisionShape2D
+@onready var _eye_left: Sprite2D = preview.get_node("EyeLeft")
+@onready var _eye_right: Sprite2D = preview.get_node("EyeRight")
 
 # --- РПГ ---
 var is_dead: bool = false
@@ -51,6 +74,23 @@ var _last_sent_aim: float = 0.0
 var _spawn_position: Vector2 = Vector2.ZERO
 var _respawn_pending: bool = false
 var _shake_tween: Tween = null
+var _rpg_visible: bool = false
+var _rpg_check_timer: float = 0.0
+
+# --- Призрак, рывок, парирование ---
+var is_ghost: bool = false
+var _dash_left: float = 0.0
+var _dash_cd: float = 0.0
+var _dash_dir: Vector2 = Vector2.RIGHT
+var _last_move_dir: Vector2 = Vector2.RIGHT
+var _parry_cd: float = 0.0
+var _default_layer: int = 1
+var _default_mask: int = 1
+
+# --- Погружение в воду (омут рождения) ---
+var _water_zones: Dictionary = {}
+var _water_surface: float = INF
+var _water_material: ShaderMaterial = null
 
 # --- Настройки зума ---
 var zoom_hold_speed: float = 2.0 
@@ -71,14 +111,33 @@ var _eye_anchor_ready: bool = false
 var _happy_art_offset: Vector2 = Vector2.ZERO
 # Позиция глаза на каждом кадре тела (для анимированных скинов).
 var _body_eye_frames: PackedVector2Array = PackedVector2Array()
+# Есть ли у тела глаза, на которые можно наложить эмоцию.
+var _emotion_eyes_available: bool = false
+var _body_has_eye_cluster: bool = false
+# Тёплое тело (оранжевый монстрик) - для него свои накладки глаз.
+var _body_has_warm_eye: bool = false
+var _use_warm_eyes: bool = false
+var _default_happy_eyes_tex: Texture2D = null
+var _default_closed_eyes_tex: Texture2D = null
+
+# Ходьба чужих игроков: анимируем по смещению от Synchronizer.
+var _remote_last_pos: Vector2 = Vector2.ZERO
+var _remote_pos_ready: bool = false
+var _remote_walk_time: float = 0.0
 
 func _ready() -> void:
 	if name.is_valid_int():
 		player_id = int(name)
-	
+
+	_default_layer = collision_layer
+	_default_mask = collision_mask | ARENA_WALL_LAYER
+	collision_layer = _default_layer
+	collision_mask = _default_mask
+
 	is_local = is_multiplayer_authority()
 	_spawn_position = global_position
 	_build_cannon()
+	_save_default_eye_textures()
 	
 	if is_local:
 		add_to_group("local_player")
@@ -114,18 +173,45 @@ func _ready() -> void:
 
 	_cache_emotion_visuals()
 
+## Игрок сейчас набирает сообщение в поле чата?
+## Проверяем именно фокус ввода, а не видимость пузыря над головой.
+func _is_typing_chat() -> bool:
+	if not is_local:
+		return false
+	var focus := get_viewport().gui_get_focus_owner()
+	return focus is LineEdit or focus is TextEdit
+
 func _physics_process(delta: float) -> void:
-	if is_dead:
+	_dash_cd = maxf(0.0, _dash_cd - delta)
+	_parry_cd = maxf(0.0, _parry_cd - delta)
+
+	# Пока открыты настройки, персонаж не должен убегать от нажатий клавиш.
+	if SettingsMenu.is_open():
+		velocity = Vector2.ZERO
+		return
+
+	if is_dead and not is_ghost:
 		velocity = Vector2.ZERO
 		return
 
 	# Пока печатаем в чате — не двигаемся, иначе WASD печатаются и в чат, и в шаги.
-	if chat_bubble and chat_bubble.panel and chat_bubble.panel.visible:
+	# Пузырь с уже отправленным сообщением движение не блокирует.
+	if _is_typing_chat():
 		velocity = Vector2.ZERO
 		return
 
-	var direction = Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
-	
+	# Рывок: короткий мощный толчок в выбранном направлении.
+	if _dash_left > 0.0:
+		_dash_left -= delta
+		velocity = _dash_dir * DASH_SPEED
+		if anim_player and anim_player.current_animation != "walk":
+			anim_player.play("walk")
+		move_and_slide()
+		return
+
+	var direction = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	if direction != Vector2.ZERO:
+		_last_move_dir = direction.normalized()
 	
 	if direction != Vector2.ZERO and current_emotion == "sleep" and is_local:
 		toggle_emotion("")
@@ -157,23 +243,35 @@ func _physics_process(delta: float) -> void:
 	move_and_slide()
 
 func _process(delta: float) -> void:
-	if is_dead:
+	_update_water_line()
+
+	if is_dead and not is_ghost:
+		_stop_walk_animation()
 		if name_label:
 			name_label.visible = false
 		if chat_bubble and chat_bubble.panel:
 			chat_bubble.panel.visible = false
 		return
 
+	if SettingsMenu.is_open() and is_local:
+		return
+
+	# Удалённые игроки не считают ввод, поэтому их шаги анимируем по
+	# фактическому смещению, которое приходит от Synchronizer.
+	if not is_local:
+		_update_remote_walk(delta)
+
 	# 1. Прячем ник, когда печатаем в чате
 	if chat_bubble and name_label:
 		name_label.visible = not chat_bubble.panel.visible
 		
 	# 2. Настройка и плавность зума камеры
+	# «+» приближает (камера крупнее), «−» отдаляет.
 	var zoom_direction: float = 0.0
-	if Input.is_physical_key_pressed(KEY_EQUAL) or Input.is_physical_key_pressed(KEY_KP_ADD):
-		zoom_direction -= 0.6 
-	if Input.is_physical_key_pressed(KEY_MINUS) or Input.is_physical_key_pressed(KEY_KP_SUBTRACT):
-		zoom_direction += 0.6 
+	if Input.is_action_pressed("zoom_in"):
+		zoom_direction += 0.6
+	if Input.is_action_pressed("zoom_out"):
+		zoom_direction -= 0.6
 		
 	if zoom_direction != 0.0:
 		target_zoom += Vector2(zoom_direction, zoom_direction) * zoom_hold_speed * delta
@@ -183,64 +281,109 @@ func _process(delta: float) -> void:
 		camera.zoom = camera.zoom.lerp(target_zoom, delta * zoom_speed)
 
 	# 2.1. Прицеливание РПГ по мыши (только свой игрок)
-	if is_local:
+	if is_local and _rpg_visible:
 		_update_aim(delta)
+
+	# 2.2. РПГ доступна только внутри мини-игры — прячем пушку в мире.
+	_rpg_check_timer -= delta
+	if _rpg_check_timer <= 0.0:
+		_rpg_check_timer = 0.2
+		_refresh_rpg_visibility()
 
 	# 3. Подсветка другого игрока при наведении
 	if is_hovered and not is_local:
 		check_distance_and_highlight()
 
 	# 4. --- МАГИЯ ЭМОЦИЙ (Чтобы анимация ходьбы не перебивала глазки) ---
-	var left_eye = preview.get_node("EyeLeft")
-	var right_eye = preview.get_node("EyeRight")
-	
 	if current_emotion == "happy":
 		# Прячем обычные глаза и показываем счастливые
-		left_eye.visible = false
-		right_eye.visible = false
+		_eye_left.visible = false
+		_eye_right.visible = false
 		if closed_eyes: closed_eyes.visible = false
-		happy_eyes.visible = true
-		happy_eyes.position = _emotion_eye_anchor() - _happy_art_offset * happy_eyes.scale
+		if happy_eyes: happy_eyes.visible = _emotion_eyes_available
+		if _emotion_eyes_available:
+			if _use_warm_eyes:
+				# Накладка уже лежит на том же холсте 64x64, что и тело.
+				happy_eyes.position = Vector2.ZERO
+			else:
+				happy_eyes.position = _emotion_eye_anchor() - _happy_art_offset * happy_eyes.scale
 		
 	elif current_emotion == "sleep":
 		# Прячем обычные глаза и показываем закрытые
-		left_eye.visible = false
-		right_eye.visible = false
-		happy_eyes.visible = false
-		if closed_eyes: closed_eyes.visible = true
+		_eye_left.visible = false
+		_eye_right.visible = false
+		if happy_eyes: happy_eyes.visible = false
+		if closed_eyes: closed_eyes.visible = _emotion_eyes_available
 		
 	elif current_emotion == "":
 		# Возвращаем всё на свои места
-		left_eye.visible = true
-		right_eye.visible = true
-		happy_eyes.visible = false
+		_eye_left.visible = true
+		_eye_right.visible = true
+		if happy_eyes: happy_eyes.visible = false
 		if closed_eyes: closed_eyes.visible = false
 
+## Чужой игрок: включаем/выключаем шаги по фактическому смещению.
+func _update_remote_walk(delta: float) -> void:
+	if not _remote_pos_ready:
+		_remote_last_pos = global_position
+		_remote_pos_ready = true
+		return
+
+	var moved := global_position.distance_to(_remote_last_pos)
+	_remote_last_pos = global_position
+	if moved > 0.6:
+		_remote_walk_time = 0.16
+	else:
+		_remote_walk_time = maxf(0.0, _remote_walk_time - delta)
+
+	if _remote_walk_time > 0.0:
+		if anim_player and anim_player.current_animation != "walk":
+			anim_player.play("walk")
+	else:
+		_stop_walk_animation()
+
+func _stop_walk_animation() -> void:
+	if anim_player and anim_player.is_playing():
+		anim_player.stop()
+	var torso := preview.get_node_or_null("Torso") as Sprite2D
+	if torso != null and torso.frame != 0:
+		torso.frame = 0
+
 func _unhandled_input(event: InputEvent) -> void:
+	if SettingsMenu.is_open():
+		return
+
 	if event.is_action_pressed("chat"):
 		var chat_input = get_tree().current_scene.find_child("ChatInput", true, false)
 		if chat_input:
 			chat_input.grab_focus()
 			get_viewport().set_input_as_handled()
-	
+		return
+
+	if not is_local:
+		return
+
+	# --- РЫВОК И ПАРИРОВАНИЕ ---
+	if event.is_action_pressed("dash") and (not is_dead or is_ghost) and _rpg_visible:
+		try_dash()
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("parry") and not is_dead and _rpg_visible:
+		# Не помечаем событие обработанным: E в хабе слушает пещера
+		# (вход в лобби), а переназначенная клавиша парирования ей не мешает.
+		try_parry()
+
 	# --- СТРЕЛЬБА ИЗ РПГ ---
-	if is_local and not is_dead:
-		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
-			fire_at(get_global_mouse_position())
-			get_viewport().set_input_as_handled()
-			return
-		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F:
-			fire_at(get_global_mouse_position())
-			get_viewport().set_input_as_handled()
-			return
-	
+	if not is_dead and _rpg_visible and event.is_action_pressed("fire"):
+		fire_at(_aim_target())
+		get_viewport().set_input_as_handled()
+		return
+
 	# --- КЛАВИШИ ЭМОЦИЙ ---
-	if event is InputEventKey and event.pressed and not event.echo:
-		if is_local:
-			if event.keycode == KEY_Z:
-				toggle_emotion("sleep")
-			elif event.keycode == KEY_X:
-				toggle_emotion("happy")
+	if event.is_action_pressed("sleep"):
+		toggle_emotion("sleep")
+	elif event.is_action_pressed("happy"):
+		toggle_emotion("happy")
 
 # --- СЕТЕВЫЕ ФУНКЦИИ ---
 @rpc("any_peer", "call_local", "reliable")
@@ -298,6 +441,10 @@ func _on_interact_area_input_event(viewport: Node, event: InputEvent, shape_idx:
 					world.open_player_menu(self)
 
 func check_distance_and_highlight() -> void:
+	if is_ghost:
+		if preview:
+			preview.modulate = Color(0.62, 0.82, 1.0, 0.42)
+		return
 	var ui = get_tree().current_scene.get_node_or_null("CanvasLayer")
 	if ui:
 		if ui.xo_active: 
@@ -326,7 +473,10 @@ func toggle_emotion(emotion_name: String) -> void:
 		current_emotion = emotion_name
 		
 	if is_local:
-		network_set_emotion.rpc(current_emotion)
+		if multiplayer.has_multiplayer_peer():
+			network_set_emotion.rpc(current_emotion)
+		else:
+			network_set_emotion(current_emotion)
 
 @rpc("any_peer", "call_local", "reliable")
 func network_set_emotion(emotion: String) -> void:
@@ -347,29 +497,60 @@ func network_set_emotion(emotion: String) -> void:
 	preview.get_node("EyeLeft").visible = true
 	preview.get_node("EyeRight").visible = true
 	_cache_emotion_visuals()
+	# Сразу определяем, есть ли у тела глаза для наложения эмоции.
+	_emotion_eye_anchor()
 
 	# 2. Включаем нужную эмоцию
 	match emotion:
 		"sleep":
 			if closed_eyes:
-				closed_eyes.visible = true
+				closed_eyes.visible = _emotion_eyes_available
 			preview.get_node("EyeLeft").visible = false
 			preview.get_node("EyeRight").visible = false
 			start_zzz_animation()
 		"happy":
-			happy_eyes.visible = true
+			happy_eyes.visible = _emotion_eyes_available
 			# Появляется сразу в нужном масштабе - без "поп"-эффекта.
 			happy_eyes.scale = Vector2.ONE
 			happy_eyes.modulate = Color(1, 1, 1, 1)
-			happy_eyes.position = _emotion_eye_anchor() - _happy_art_offset * happy_eyes.scale
+			if _emotion_eyes_available:
+				if _use_warm_eyes:
+					happy_eyes.position = Vector2.ZERO
+				else:
+					happy_eyes.position = _emotion_eye_anchor() - _happy_art_offset * happy_eyes.scale
 			preview.get_node("EyeLeft").visible = false
 			preview.get_node("EyeRight").visible = false
 			start_hearts_animation()
 
+	# Лёгкая анимация самого тела: дыхание во сне и подпрыгивание от радости.
+	_start_emotion_pose(emotion)
+
 func _cache_emotion_visuals() -> void:
 	_eye_anchor_ready = false
 	_body_eye_frames = PackedVector2Array()
-	_happy_art_offset = _texture_art_center_offset(happy_eyes)
+	_emotion_eyes_available = false
+	_body_has_eye_cluster = false
+	_body_has_warm_eye = false
+	_use_warm_eyes = false
+	_apply_eye_skin()
+
+## Сохраняем исходные накладки глаз (фиолетовый монстрик).
+func _save_default_eye_textures() -> void:
+	if _default_happy_eyes_tex != null:
+		return
+	if happy_eyes:
+		_default_happy_eyes_tex = happy_eyes.texture
+	if closed_eyes:
+		_default_closed_eyes_tex = closed_eyes.texture
+
+## Переключаем текстуры эмоций: обычные или для тёплого тела.
+func _apply_eye_skin() -> void:
+	_save_default_eye_textures()
+	if happy_eyes:
+		happy_eyes.texture = WARM_EYES_HAPPY if _use_warm_eyes else _default_happy_eyes_tex
+	if closed_eyes:
+		closed_eyes.texture = WARM_EYES_CLOSED if _use_warm_eyes else _default_closed_eyes_tex
+	_happy_art_offset = Vector2.ZERO if _use_warm_eyes else _texture_art_center_offset(happy_eyes)
 
 ## Центр, вокруг которого рисуется счастливый глаз (в координатах CharacterSprite).
 func _emotion_eye_anchor() -> Vector2:
@@ -394,14 +575,20 @@ func _resolve_emotion_eye_anchor() -> Vector2:
 	# Если у скина есть отдельный слой глаз - эмоция рисуется прямо на нём.
 	if eye != null and eye.texture != null:
 		_body_eye_frames = PackedVector2Array()
+		_emotion_eyes_available = true
 		return eye.position
-	# Иначе глаз нарисован в спрайте тела: ищем светящийся зрачок зерга.
+	# Иначе глаз нарисован в спрайте тела: ищем светящийся зрачок зерга
+	# или компактный тёмно-пурпурный глаз тёплого тела.
 	_body_eye_frames = _body_eye_anchors()
+	_use_warm_eyes = _body_has_warm_eye and not _body_has_eye_cluster
+	_emotion_eyes_available = _body_has_eye_cluster or _body_has_warm_eye
+	_apply_eye_skin()
 	return _body_eye_frames[0]
 
 ## Координаты зрачка на каждом кадре тела (в координатах CharacterSprite).
 func _body_eye_anchors() -> PackedVector2Array:
 	var result := PackedVector2Array()
+	_body_has_eye_cluster = false
 	var eye := preview.get_node_or_null("EyeLeft") as Sprite2D
 	var fallback: Vector2 = eye.position if eye != null else Vector2.ZERO
 	var body := preview.get_node_or_null("Torso") as Sprite2D
@@ -418,6 +605,7 @@ func _body_eye_anchors() -> PackedVector2Array:
 	var frames := maxi(body.hframes, 1)
 	var frame_width := int(image.get_width() / frames)
 	var frame_height := image.get_height()
+	_body_has_warm_eye = _find_warm_eye(image, frame_width, frame_height)
 	for f in frames:
 		var sum := Vector2.ZERO
 		var count := 0
@@ -425,16 +613,37 @@ func _body_eye_anchors() -> PackedVector2Array:
 			for x in frame_width:
 				var c := image.get_pixel(f * frame_width + x, y)
 				# Глаз зерга - единственный ярко-красный кластер на спрайте.
-				if c.a > 0.2 and c.r > 0.5 and c.r > c.g * 1.7 and c.r > c.b * 1.4:
+				if c.a > 0.2 and c.r > 0.5 and c.g < 0.35 and c.b < 0.35 \
+					and c.r > c.g * 2.2 and c.r > c.b * 1.8:
 					sum += Vector2(x, y)
 					count += 1
 		if count < 4:
 			# На этом кадре глаз не нашли - берём предыдущий кадр.
 			result.append(result[result.size() - 1] if result.size() > 0 else fallback)
 		else:
+			_body_has_eye_cluster = true
 			var frame_center := Vector2(frame_width, frame_height) * 0.5
 			result.append(sum / float(count) - frame_center)
 	return result
+
+## Ищет компактный тёмно-пурпурный глаз, нарисованный в теле (оранжевый монстрик).
+func _find_warm_eye(image: Image, frame_width: int, frame_height: int) -> bool:
+	var count := 0
+	var min_p := Vector2(1e9, 1e9)
+	var max_p := Vector2(-1e9, -1e9)
+	for y in frame_height:
+		for x in frame_width:
+			var c := image.get_pixel(x, y)
+			if c.a > 0.2 and c.r > c.g + 0.078 and c.b > c.g + 0.047 \
+				and c.get_luminance() < 0.5:
+				count += 1
+				min_p.x = minf(min_p.x, x)
+				min_p.y = minf(min_p.y, y)
+				max_p.x = maxf(max_p.x, x)
+				max_p.y = maxf(max_p.y, y)
+	if count < 2 or count > 16:
+		return false
+	return max_p.x - min_p.x <= 6.0 and max_p.y - min_p.y <= 6.0
 
 ## Центр рисунка внутри текстуры (арт эмоций нарисован не по центру).
 func _texture_art_center_offset(sprite: Sprite2D) -> Vector2:
@@ -488,6 +697,21 @@ func start_hearts_animation() -> void:
 	# Перезапускаем эмиттер: сердечки вылетают облачком и плавно тают.
 	hearts_effect.restart()
 	hearts_effect.emitting = true
+
+# --- АНИМАЦИЯ ТЕЛА ДЛЯ ЭМОЦИЙ ---
+## Тело больше не подпрыгивает от радости и не «плавает» во сне:
+## эмоция показывается только глазами, сердечками и Zzz.
+func _start_emotion_pose(_emotion: String) -> void:
+	_reset_pose()
+
+func _reset_pose() -> void:
+	if pose_tween != null and pose_tween.is_valid():
+		pose_tween.kill()
+	pose_tween = null
+	if preview != null:
+		preview.position.y = 0.0
+		preview.rotation = 0.0
+		preview.scale.y = 1.0
 
 # ==========================================
 # ПОДАРКИ
@@ -551,16 +775,22 @@ func _build_cannon() -> void:
 	# Дуло = правый край спрайта с учётом его масштаба.
 	_muzzle.position = Vector2(_cannon_sprite_rest_x + 32.0 * CANNON_SCALE + 3.0, 0)
 	_cannon.add_child(_muzzle)
+	# По умолчанию РПГ спрятана: она доступна только в мини-игре.
+	_cannon.visible = false
 
 func _update_aim(delta: float) -> void:
 	if _cannon == null or is_dead:
 		return
-	var dir := get_global_mouse_position() - _cannon.global_position
+	var gamepad_dir := _gamepad_aim_vector()
+	var dir := gamepad_dir
+	if dir == Vector2.ZERO:
+		dir = get_global_mouse_position() - _cannon.global_position
 	if dir.length() < 6.0:
 		return
 
 	_aim_angle = dir.angle()
-	_cannon.rotation = lerp_angle(_cannon.rotation, _aim_angle, clampf(delta * 20.0, 0.0, 1.0))
+	var aim_speed := 24.0 if gamepad_dir != Vector2.ZERO else 20.0 * GameSettings.mouse_sensitivity
+	_cannon.rotation = lerp_angle(_cannon.rotation, _aim_angle, clampf(delta * aim_speed, 0.0, 1.0))
 	if _cannon_sprite:
 		_cannon_sprite.flip_v = absf(_cannon.rotation) > PI * 0.5
 
@@ -575,9 +805,32 @@ func _update_aim(delta: float) -> void:
 	if multiplayer.has_multiplayer_peer():
 		network_set_aim.rpc(_cannon.rotation)
 
+## Куда стрелять: мышью или правым стиком геймпада.
+func _aim_target() -> Vector2:
+	var gamepad_dir := _gamepad_aim_vector()
+	if gamepad_dir != Vector2.ZERO and _cannon != null:
+		return _cannon.global_position + gamepad_dir * 1000.0
+	return get_global_mouse_position()
+
+## Направление правого стика (только если выбран геймпад или «Оба»).
+func _gamepad_aim_vector() -> Vector2:
+	if GameSettings.input_scheme == "keyboard":
+		return Vector2.ZERO
+	var pads := Input.get_connected_joypads()
+	if pads.is_empty():
+		return Vector2.ZERO
+	var device: int = int(pads[0])
+	var v := Vector2(
+		Input.get_joy_axis(device, JOY_AXIS_RIGHT_X),
+		Input.get_joy_axis(device, JOY_AXIS_RIGHT_Y)
+	)
+	if v.length() < 0.25:
+		return Vector2.ZERO
+	return v.normalized()
+
 ## Выстрел в мировую точку. Используется и мышью, и тестами.
 func fire_at(target: Vector2) -> void:
-	if is_dead or _cannon == null:
+	if is_dead or _cannon == null or not _rpg_visible:
 		return
 
 	var now := Time.get_ticks_msec() / 1000.0
@@ -618,6 +871,25 @@ func get_cooldown_ratio() -> float:
 		return 1.0
 	return clampf(1.0 - (_next_fire_time - now) / FIRE_COOLDOWN, 0.0, 1.0)
 
+## РПГ разрешена только в мини-игре: World решает это по состоянию матча.
+func _refresh_rpg_visibility() -> void:
+	var allowed := false
+	var world := get_tree().current_scene
+	if world != null and world.has_method("is_rpg_allowed"):
+		allowed = world.is_rpg_allowed(player_id)
+	_rpg_visible = allowed and not is_ghost
+	if _cannon != null:
+		_cannon.visible = _rpg_visible and not is_dead
+
+func teleport_to(pos: Vector2) -> void:
+	global_position = pos
+	velocity = Vector2.ZERO
+	if camera and is_instance_valid(camera):
+		camera.reset_smoothing()
+
+func set_respawn_point(pos: Vector2) -> void:
+	_spawn_position = pos
+
 func play_recoil() -> void:
 	if _cannon_sprite == null:
 		return
@@ -626,6 +898,48 @@ func play_recoil() -> void:
 	t.tween_property(_cannon_sprite, "position:x", _cannon_sprite_rest_x, 0.16) \
 		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
+## Рывок в сторону движения (если стоим — в последнюю сторону).
+## Доступен только в РПГ-мини-игре, в обычном мире его нет.
+func try_dash() -> void:
+	if not _rpg_visible:
+		return
+	if _dash_cd > 0.0 or _dash_left > 0.0:
+		return
+	if is_dead and not is_ghost:
+		return
+	if _is_typing_chat():
+		return
+	var dir := Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	if dir == Vector2.ZERO:
+		dir = _last_move_dir
+	_dash_dir = dir.normalized()
+	_dash_left = DASH_TIME
+	_dash_cd = DASH_COOLDOWN
+	velocity = _dash_dir * DASH_SPEED
+
+## Парирование: сервер отобьёт ракету в сторону нашего движения.
+func try_parry() -> void:
+	if not is_local or is_dead or is_ghost or not _rpg_visible:
+		return
+	if _parry_cd > 0.0:
+		return
+	var dir := Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	if dir == Vector2.ZERO:
+		dir = _last_move_dir
+	_parry_cd = PARRY_COOLDOWN
+	var world := get_tree().current_scene
+	if world != null and world.has_method("request_parry"):
+		world.request_parry(dir)
+
+func get_dash_cooldown_left() -> float:
+	return _dash_cd
+
+func get_parry_cooldown_left() -> float:
+	return _parry_cd
+
+func is_dashing() -> bool:
+	return _dash_left > 0.0
+
 func is_alive() -> bool:
 	return not is_dead
 
@@ -633,8 +947,10 @@ func die() -> void:
 	if is_dead:
 		return
 	is_dead = true
+	is_ghost = false
 	_respawn_pending = false
 	velocity = Vector2.ZERO
+	_reset_pose()
 
 	if _cannon:
 		_cannon.visible = false
@@ -667,14 +983,66 @@ func die() -> void:
 		_respawn_pending = false
 		_respawn()
 
+## Смерть в матче: игрок не возрождается, а становится призраком.
+## Он прозрачный, проходит сквозь укрытия и других игроков,
+## но не сквозь стены, ограничивающие арену.
+func become_ghost() -> void:
+	if is_ghost:
+		return
+	is_dead = true
+	is_ghost = true
+	_respawn_pending = false
+	velocity = Vector2.ZERO
+	_reset_pose()
+	_dash_left = 0.0
+	_rpg_visible = false
+	if _cannon:
+		_cannon.visible = false
+	if gift_sprite:
+		gift_sprite.visible = false
+	if gift_sparkles:
+		gift_sparkles.emitting = false
+	if zzz_effect:
+		zzz_effect.visible = false
+	if hearts_effect:
+		hearts_effect.emitting = false
+	if preview:
+		preview.visible = true
+		preview.modulate = Color(0.62, 0.82, 1.0, 0.42)
+	if name_label:
+		name_label.visible = true
+		name_label.modulate = Color(0.72, 0.88, 1.0, 0.55)
+	if chat_bubble and chat_bubble.panel:
+		chat_bubble.panel.visible = false
+	if interact_area:
+		interact_area.set_deferred("monitoring", false)
+		interact_area.input_pickable = false
+	collision_layer = 0
+	collision_mask = ARENA_WALL_LAYER
+
+	var world := get_tree().current_scene
+	if world != null and world.has_method("spawn_death_puff"):
+		world.spawn_death_puff(global_position)
+	if is_local and camera:
+		shake_camera(7.0, 0.35)
+
 func revive() -> void:
 	is_dead = false
+	is_ghost = false
 	_respawn_pending = false
+	_dash_left = 0.0
+	modulate = Color(1, 1, 1, 1)
+	collision_layer = _default_layer
+	collision_mask = _default_mask
+	if preview:
+		preview.modulate = Color(1, 1, 1, 1)
+	if name_label:
+		name_label.modulate = Color(1, 1, 1, 1)
 	_restore_alive_visuals()
 
 func _restore_alive_visuals() -> void:
 	if _cannon:
-		_cannon.visible = true
+		_cannon.visible = _rpg_visible
 	if preview:
 		preview.visible = true
 		preview.apply_skin(my_skin)
@@ -687,6 +1055,7 @@ func _restore_alive_visuals() -> void:
 		interact_area.input_pickable = true
 
 	current_emotion = ""
+	_reset_pose()
 	if zzz_effect:
 		zzz_effect.visible = false
 	if hearts_effect:
@@ -736,3 +1105,52 @@ func shake_camera(strength: float, duration: float) -> void:
 		) * falloff
 		t.tween_property(camera, "offset", offset, duration / float(steps))
 	t.tween_property(camera, "offset", Vector2.ZERO, 0.06)
+
+# ==========================================
+# ВОДА (ОМУТ РОЖДЕНИЯ)
+# ==========================================
+## Бассейн сообщает игроку, что он стоит в воде, и где линия поверхности.
+func set_water_level(zone: Node, level_y: float) -> void:
+	_water_zones[zone] = level_y
+	_refresh_water_level()
+
+## Игрок вышел из воды — возвращаем обычный вид.
+func clear_water_level(zone: Node) -> void:
+	if not _water_zones.has(zone):
+		return
+	_water_zones.erase(zone)
+	_refresh_water_level()
+
+func _refresh_water_level() -> void:
+	if _water_zones.is_empty():
+		_water_surface = INF
+		_set_water_material(null)
+		return
+	_water_surface = INF
+	for y in _water_zones.values():
+		_water_surface = minf(_water_surface, float(y))
+	if _water_material == null:
+		_water_material = ShaderMaterial.new()
+		_water_material.shader = WATER_CLIP_SHADER
+	_set_water_material(_water_material)
+	_update_water_line()
+
+## Линия воды едет вместе с игроком, но погружение ограничено примерно
+## третью–половиной тела, чтобы персонаж не исчезал целиком в глубокой чаше.
+func _update_water_line() -> void:
+	if _water_material == null or _water_zones.is_empty():
+		return
+	var line: float = clampf(
+		_water_surface,
+		global_position.y + WATER_SINK_MAX_CUT,
+		global_position.y + WATER_SINK_MIN_CUT
+	)
+	_water_material.set_shader_parameter("water_level_y", line)
+
+## Ставит/снимает шейдер на все спрайты тела (глаза, одежду, хвост и т.д.).
+func _set_water_material(mat: Material) -> void:
+	if preview == null:
+		return
+	for child in preview.get_children():
+		if child is Sprite2D:
+			child.material = mat

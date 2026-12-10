@@ -36,8 +36,12 @@ const ROTATION_MAX := 360.0
 const ROTATION_STEP := 1.0
 
 var _part_controls: Array = []
+var _parts_backup: Dictionary = {}
 
 func _ready() -> void:
+	# Слайдеры меняют GameState.parts_db по ссылке. Сохраняем копию,
+	# чтобы кнопка «Назад» откатила все правки геометрии.
+	_parts_backup = GameState.parts_db.duplicate(true)
 	_setup_options()
 
 	# Восстанавливаем выбранные индексы
@@ -300,4 +304,6 @@ func _on_save() -> void:
 	get_tree().change_scene_to_file("res://scenes/MainMenu.tscn")
 
 func _on_back() -> void:
+	if not _parts_backup.is_empty():
+		GameState.parts_db = _parts_backup
 	get_tree().change_scene_to_file("res://scenes/MainMenu.tscn")

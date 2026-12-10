@@ -19,6 +19,8 @@ func setup(from: Vector2, to: Vector2, travel: float, blast_radius: float) -> vo
 
 func _ready() -> void:
 	z_index = 7
+	var pscale := GameSettings.get_particle_scale()
+	var low := GameSettings.is_low_end()
 	global_position = _from
 	rotation = (_to - _from).angle()
 
@@ -46,13 +48,14 @@ func _ready() -> void:
 	light.texture_scale = 0.55
 	light.blend_mode = Light2D.BLEND_MODE_ADD
 	light.shadow_enabled = false
+	light.visible = not low
 	add_child(light)
 
 	var trail := CPUParticles2D.new()
 	trail.name = "Trail"
 	trail.texture = load(SPARK_TEXTURE)
 	trail.material = _additive_material()
-	trail.amount = 18
+	trail.amount = maxi(6, int(round(18.0 * pscale)))
 	trail.lifetime = 0.45
 	trail.local_coords = false
 	trail.emission_shape = CPUParticles2D.EMISSION_SHAPE_SPHERE

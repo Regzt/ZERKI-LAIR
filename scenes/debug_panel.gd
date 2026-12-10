@@ -140,12 +140,5 @@ func _on_save_pressed() -> void:
 	var y := roundi(spin_y.value)
 	bodies[body_idx][part_key] = [x, y]
 	GameState.parts_db["body"] = bodies
-
-	var file := FileAccess.open(GameState.PARTS_CONFIG_PATH, FileAccess.WRITE)
-	if file == null:
-		push_error("DebugPanel: не удалось открыть %s для записи." % GameState.PARTS_CONFIG_PATH)
-		return
-
-	file.store_string(JSON.stringify(GameState.parts_db, "\t"))
-	file.close()
+	GameState.save_parts_config()
 	print("DebugPanel: сохранено ", part_key, " = [", x, ", ", y, "] для тела ", body_idx)

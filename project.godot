@@ -18,7 +18,12 @@ config/icon="res://icon.svg"
 [autoload]
 
 GameState="*uid://cssfoek36o0no"
+LanDiscovery="*uid://bw81ru0wd0xda"
 MCPRuntimeProbe="*uid://ccjof6txapfes"
+GameSettings="*res://autoload/GameSettings.gd"
+SettingsMenu="*res://autoload/SettingsMenu.gd"
+TouchControls="*res://autoload/TouchControls.gd"
+Shutter="*res://autoload/Shutter.gd"
 
 [display]
 
