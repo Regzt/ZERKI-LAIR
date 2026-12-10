@@ -5,6 +5,8 @@ var radius: float = 150.0
 
 func _ready() -> void:
 	z_index = 8
+	var pscale := GameSettings.get_particle_scale()
+	var low := GameSettings.is_low_end()
 	var soft := _make_soft_dot(128)
 	var ring_texture := _make_ring(128)
 	var base_scale := radius / 64.0
@@ -27,7 +29,7 @@ func _ready() -> void:
 
 	var sparks := CPUParticles2D.new()
 	sparks.name = "Sparks"
-	sparks.amount = 28
+	sparks.amount = maxi(10, int(round(28.0 * pscale)))
 	sparks.lifetime = 0.55
 	sparks.one_shot = true
 	sparks.explosiveness = 1.0
@@ -50,7 +52,7 @@ func _ready() -> void:
 
 	var smoke := CPUParticles2D.new()
 	smoke.name = "Smoke"
-	smoke.amount = 10
+	smoke.amount = maxi(4, int(round(10.0 * pscale)))
 	smoke.lifetime = 0.9
 	smoke.one_shot = true
 	smoke.explosiveness = 1.0
@@ -76,6 +78,7 @@ func _ready() -> void:
 	light.texture_scale = radius / 64.0
 	light.blend_mode = Light2D.BLEND_MODE_ADD
 	light.shadow_enabled = false
+	light.visible = not low
 	add_child(light)
 
 	var t := create_tween()

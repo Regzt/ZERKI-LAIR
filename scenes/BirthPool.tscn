@@ -1,0 +1,51 @@
+[gd_scene format=3 uid="uid://bwexx3lj5b0r8"]
+
+[ext_resource type="Texture2D" uid="uid://dh63flwfqqlen" path="res://assets/world/vszkoe/pull.png" id="1_pool"]
+[ext_resource type="Script" uid="uid://b30ock8gmgtf6" path="res://scenes/BirthPool.gd" id="2_pool"]
+
+[sub_resource type="ConvexPolygonShape2D" id="ConvexPolygonShape2D_pool"]
+points = PackedVector2Array(10.5, -17, 20.5, -17, 22, -10.5, 21, -6.5, 18.5, -3, 13.5, -3, 10, -6.5, 9.5, -11.5)
+
+[sub_resource type="ConvexPolygonShape2D" id="ConvexPolygonShape2D_pool_left"]
+points = PackedVector2Array(-20, -11, -13, -12, -12, -8, -19, -7)
+
+[node name="BirthPool" type="StaticBody2D" unique_id=1905053454]
+z_index = -1
+y_sort_enabled = true
+scale = Vector2(8, 8)
+collision_mask = 0
+script = ExtResource("2_pool")
+
+[node name="Sprite2D" type="Sprite2D" parent="." unique_id=43538086]
+texture_filter = 1
+texture = ExtResource("1_pool")
+offset = Vector2(-2, 4.5)
+
+[node name="ClawFront" type="Sprite2D" parent="." unique_id=1842017733]
+z_as_relative = false
+z_index = 1
+texture_filter = 1
+offset = Vector2(21.5, -8)
+texture = ExtResource("1_pool")
+region_enabled = true
+region_rect = Rect2(47, 8, 17, 23)
+region_filter_clip_enabled = true
+
+[node name="PoolTop" type="Sprite2D" parent="." unique_id=1877425133]
+z_as_relative = false
+texture_filter = 1
+position = Vector2(-2, -20.5)
+texture = ExtResource("1_pool")
+offset = Vector2(0, 6.5)
+region_enabled = true
+region_rect = Rect2(0, 0, 64, 27)
+region_filter_clip_enabled = true
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=1459193545]
+position = Vector2(2, 5)
+shape = SubResource("ConvexPolygonShape2D_pool")
+
+[node name="CollisionShape2D2" type="CollisionShape2D" parent="." unique_id=697881619]
+shape = SubResource("ConvexPolygonShape2D_pool_left")
+
+[node name="SpawnPoint" type="Marker2D" parent="." unique_id=801757228]

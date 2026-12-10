@@ -6,10 +6,10 @@
 [ext_resource type="PackedScene" uid="uid://d4hjaikfq5or4" path="res://scenes/ChatBubble.tscn" id="3_qhqgy"]
 [ext_resource type="Texture2D" uid="uid://bqgp05hqe1025" path="res://assets/emotions/sprite/eyes_closed.png" id="3_qlg0r"]
 [ext_resource type="Texture2D" uid="uid://bo6rynou15jmm" path="res://assets/emotions/effect/heartspng.png" id="7_smehm"]
-[ext_resource type="Texture2D" path="res://assets/emotions/effect/spark.png" id="8_spark"]
+[ext_resource type="Texture2D" uid="uid://chnrn3l4m7t4g" path="res://assets/emotions/effect/spark.png" id="8_spark"]
 
-[sub_resource type="RectangleShape2D" id="RectangleShape2D_riqys"]
-size = Vector2(51, 47)
+[sub_resource type="ConvexPolygonShape2D" id="ConvexPolygonShape2D_b3faq"]
+points = PackedVector2Array(-1.3333334, -3, -14, 5.3333335, -14.333334, 14, 10.333334, 16.666668, 17.333334, 2.3333335, 15.333334, -0.33333334)
 
 [sub_resource type="CompressedTexture2D" id="CompressedTexture2D_tuyoq"]
 load_path = "res://.godot/imported/eyes_happy.png-b5b03b8623db4b8b00b635f8d22853b9.ctex"
@@ -32,16 +32,16 @@ radius = 30.0
 offsets = PackedFloat32Array(0, 0.12, 0.55, 1)
 colors = PackedColorArray(1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0)
 
-[sub_resource type="Gradient" id="Gradient_spark"]
-offsets = PackedFloat32Array(0, 0.6, 1)
-colors = PackedColorArray(1, 1, 1, 1, 0.85, 0.92, 1, 0.85, 0.7, 0.8, 1, 0)
-
 [sub_resource type="CanvasItemMaterial" id="CanvasItemMaterial_gift"]
 light_mode = 1
 
 [sub_resource type="CanvasItemMaterial" id="CanvasItemMaterial_spark"]
-light_mode = 1
 blend_mode = 1
+light_mode = 1
+
+[sub_resource type="Gradient" id="Gradient_spark"]
+offsets = PackedFloat32Array(0, 0.6, 1)
+colors = PackedColorArray(1, 1, 1, 1, 0.85, 0.92, 1, 0.85, 0.7, 0.8, 1, 0)
 
 [node name="player" type="CharacterBody2D" unique_id=480012507 groups=["players"]]
 process_priority = 10
@@ -62,8 +62,7 @@ theme_override_font_sizes/font_size = 10
 horizontal_alignment = 1
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=439772351]
-position = Vector2(3.5, 5.5)
-shape = SubResource("RectangleShape2D_riqys")
+shape = SubResource("ConvexPolygonShape2D_b3faq")
 
 [node name="Camera2D" type="Camera2D" parent="." unique_id=588297607]
 position_smoothing_enabled = true
@@ -87,7 +86,7 @@ replication_config = SubResource("SceneReplicationConfig_qhqgy")
 [node name="InteractArea" type="Area2D" parent="." unique_id=1794190739]
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="InteractArea" unique_id=48740731]
-position = Vector2(3, 7.3333335)
+position = Vector2(59.666668, -0.33333334)
 shape = SubResource("CircleShape2D_bhunq")
 
 [node name="ZzzEffect" type="Sprite2D" parent="." unique_id=1786478946]
@@ -101,9 +100,8 @@ z_index = 1
 position = Vector2(0, -38)
 emitting = false
 amount = 5
-lifetime = 1.4
-one_shot = false
 texture = ExtResource("7_smehm")
+lifetime = 1.4
 emission_shape = 1
 emission_sphere_radius = 14.0
 direction = Vector2(0, -1)
@@ -111,10 +109,10 @@ spread = 40.0
 gravity = Vector2(0, -6)
 initial_velocity_min = 14.0
 initial_velocity_max = 34.0
-angle_min = -18.0
-angle_max = 18.0
 angular_velocity_min = -30.0
 angular_velocity_max = 30.0
+angle_min = -18.0
+angle_max = 18.0
 scale_amount_min = 0.45
 scale_amount_max = 0.8
 color_ramp = SubResource("Gradient_hearts")
@@ -123,20 +121,20 @@ color_ramp = SubResource("Gradient_hearts")
 visible = false
 z_index = 6
 texture_filter = 1
-position = Vector2(0, -62)
 material = SubResource("CanvasItemMaterial_gift")
+position = Vector2(0, -62)
 
 [node name="GiftSparkles" type="CPUParticles2D" parent="." unique_id=1928374652]
 z_index = 7
 texture_filter = 1
+material = SubResource("CanvasItemMaterial_spark")
 position = Vector2(0, -62)
 emitting = false
 amount = 14
+texture = ExtResource("8_spark")
 lifetime = 0.9
 one_shot = true
 explosiveness = 0.9
-texture = ExtResource("8_spark")
-material = SubResource("CanvasItemMaterial_spark")
 emission_shape = 1
 emission_sphere_radius = 16.0
 direction = Vector2(0, -1)

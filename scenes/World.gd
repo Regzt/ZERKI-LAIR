@@ -22,37 +22,45 @@ const RPG_SPEED := 900.0
 const RPG_BLAST_RADIUS := 150.0
 const RPG_COOLDOWN := 1.0
 const RPG_RESPAWN_GRACE := 1.5
+const RPG_PARRY_DAMAGE := 75
+# Урон в матче пещеры — как от одного попадания РПГ (там HP 125 и -25 за взрыв).
+const CHAT_BOOM_DAMAGE := 25
+# «Буммм» срабатывает не сразу: через эту паузу происходит взрыв и смерть.
+const CHAT_BOOM_DELAY := 0.5
+# Взрыв виден сразу, а смерть наступает через эту задержку.
+const DEATH_DELAY := 3.0
 
 var _rpg_last_shot: Dictionary = {}
 var _rpg_dead: Dictionary = {}
 var _rpg_grace: Dictionary = {}
+var _pending_death: Dictionary = {}
+var _chat_boom_pending: Dictionary = {}
 var _rpg_hud: Panel = null
 var _rpg_bar: ProgressBar = null
 var _death_overlay: ColorRect = null
-var _death_label: Label = null
 var _death_tween: Tween = null
 var _local_player: Node = null
+var cave_minigame: Node = null
+var slot_machine: Node = null
+var _hud_accum := 0.0
 
 func _ready() -> void:
 	spawner.spawn_function = _custom_spawn
 	print("--- ЗАГРУЗКА МИРА ---")
 	_build_gift_popup()
 	_build_rpg_hud()
-	var chat_log = get_node_or_null("CanvasLayer/UIRoot/Chatroot/ChatLog")
-	if chat_log:
-		chat_log.append_text("[Система]: РПГ готова! ПКМ или F — выстрел, целься мышью.\n")
+	_build_cave_minigame()
+	_build_slot_machine()
 	var gift_btn = get_node_or_null("CanvasLayer/UIRoot/PlayerMenu/VBoxContainer/GiftButton")
 	if gift_btn:
 		gift_btn.pressed.connect(_on_gift_button_pressed)
 	
-	var sleep_btn = get_node_or_null("CanvasLayer/UIRoot/SleepButton")
-	if sleep_btn:
-		sleep_btn.pressed.connect(_on_sleep_button_pressed)
-		
 	# ПРИНУДИТЕЛЬНО ПРЯЧЕМ МЕНЮ ПРИ СТАРТЕ
 	var menu = get_node_or_null("CanvasLayer/UIRoot/PlayerMenu")
 	if menu:
 		menu.visible = false
+
+	_setup_floor_streamer()
 	
 	# Запускаем сервер или подключаемся как клиент
 	if multiplayer.is_server():
@@ -65,6 +73,24 @@ func _ready() -> void:
 func spawn_player(id: int) -> void:
 	spawner.spawn(id)
 
+
+## На телефоне гигантский тайлмап пола пересобирается при каждом движении
+## камеры и роняет FPS до 3. Подменяем его потоковыми картинками-чанками:
+## физика и данные карты остаются на месте, а рисуются готовые текстуры.
+func _setup_floor_streamer() -> void:
+	if not GameSettings.is_mobile() and not OS.has_environment("ZERKI_STREAM_FLOOR"):
+		return
+	var floor_layer := get_node_or_null("TileMapLayer") as TileMapLayer
+	if floor_layer == null:
+		return
+	var streamer: Node2D = load("res://scenes/floor_streamer.gd").new()
+	streamer.name = "FloorStreamer"
+	add_child(streamer)
+	streamer.setup(floor_layer)
+	# Оригинальный слой больше не рисуем, но оставляем как источник данных
+	# и для коллизий.
+	floor_layer.visible = false
+
 func _custom_spawn(id: int) -> Node:
 	var player = load("res://scenes/player.tscn").instantiate()
 	player.name = str(id)
@@ -76,6 +102,61 @@ func _custom_spawn(id: int) -> Node:
 		player.position = Vector2(100, 0)
 		
 	return player
+
+# ==========================================
+# ПЕЩЕРА-МИНИ-ИГРА
+# ==========================================
+func _build_cave_minigame() -> void:
+	cave_minigame = load("res://scenes/cave_minigame.gd").new()
+	cave_minigame.name = "CaveMinigame"
+	# Ниже игроков, но выше земли: арки и камни пещеры не перекрывают персонажей.
+	cave_minigame.z_index = -1
+	add_child(cave_minigame)
+
+func _build_slot_machine() -> void:
+	slot_machine = load("res://scenes/slot_machine.gd").new()
+	slot_machine.name = "SlotMachine"
+	add_child(slot_machine)
+
+func is_rpg_allowed(id: int) -> bool:
+	if cave_minigame != null and cave_minigame.has_method("is_rpg_allowed"):
+		return cave_minigame.is_rpg_allowed(id)
+	return false
+
+func broadcast_minigame_kill(victim_id: int, attacker_id: int) -> void:
+	_broadcast_kill(victim_id, attacker_id, true)
+
+func request_parry(dir: Vector2) -> void:
+	if cave_minigame != null and cave_minigame.has_method("request_parry"):
+		cave_minigame.request_parry(dir)
+
+## Отражённая парированием ракета: летит от защитника и бьёт на 75 HP.
+func reflect_rocket(parrier_id: int, from: Vector2, dir: Vector2) -> void:
+	var to := from + dir.normalized() * RPG_RANGE
+	var exclude: Array[RID] = []
+	var parrier := get_node_or_null(str(parrier_id))
+	if parrier != null:
+		exclude.append(parrier.get_rid())
+	var query := PhysicsRayQueryParameters2D.create(from, to, 1 | 16, exclude)
+	query.collide_with_areas = false
+	query.hit_from_inside = true
+	var hit := get_world_2d().direct_space_state.intersect_ray(query)
+	if not hit.is_empty():
+		to = hit.position
+	var travel := clampf(from.distance_to(to) / RPG_SPEED, 0.05, 2.0)
+	_broadcast_rocket(parrier_id, from, to, travel)
+	_apply_parry_blast_after(parrier_id, to, travel)
+
+func _apply_parry_blast_after(sender_id: int, impact: Vector2, travel: float) -> void:
+	await get_tree().create_timer(travel).timeout
+	if not is_inside_tree():
+		return
+	if cave_minigame != null and cave_minigame.has_method("handle_blast"):
+		cave_minigame.handle_blast(sender_id, impact, RPG_PARRY_DAMAGE, false)
+
+func revive_after_match(id: int) -> void:
+	_rpg_dead.erase(id)
+	_broadcast_revived(id)
 
 @rpc("any_peer", "reliable")
 func client_ready() -> void:
@@ -110,6 +191,10 @@ func despawn_player(id: int) -> void:
 	_rpg_dead.erase(id)
 	_rpg_grace.erase(id)
 	_rpg_last_shot.erase(id)
+	_pending_death.erase(id)
+	_chat_boom_pending.erase(id)
+	if cave_minigame != null and cave_minigame.has_method("on_player_left"):
+		cave_minigame.on_player_left(id)
 	
 	# Если мы сервер, рассылаем всем клиентам инфу, что игрок отключился
 	if multiplayer.is_server():
@@ -187,8 +272,6 @@ func _build_gift_popup() -> void:
 
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.11, 0.08, 0.16, 0.96)
-	style.border_color = Color(0.78, 0.50, 0.90, 1.0)
-	style.set_border_width_all(2)
 	style.set_corner_radius_all(8)
 	style.set_content_margin_all(6)
 	panel.add_theme_stylebox_override("panel", style)
@@ -288,8 +371,12 @@ func _on_xo_pressed() -> void:
 			ui.receive_invite.rpc_id(int(menu_target_id), multiplayer.get_unique_id(), GameState.nickname)
 
 # --- СЛЕЖЕНИЕ ЗА ИГРОКОМ ---
-func _process(_delta: float) -> void:
-	_update_rpg_hud()
+func _process(delta: float) -> void:
+	# Полоска перезарядки не требует 60 обновлений в секунду.
+	_hud_accum += delta
+	if _hud_accum >= 0.1:
+		_hud_accum = 0.0
+		_update_rpg_hud()
 	var menu = get_node_or_null("CanvasLayer/UIRoot/PlayerMenu")
 	
 	# Если меню открыто и игрок еще существует
@@ -317,11 +404,6 @@ func update_menu_position() -> void:
 		# Список подарков следует за меню.
 		if _gift_popup != null and _gift_popup.visible:
 			_place_gift_popup()
-func _on_sleep_button_pressed() -> void:
-	var my_player = get_tree().get_first_node_in_group("local_player")
-	if my_player:
-		my_player.toggle_sleep()
-
 # ==========================================
 # РПГ: СТРЕЛЬБА, ВЗРЫВ, СМЕРТЬ И РЕСПАВН
 # ==========================================
@@ -352,6 +434,9 @@ func _server_fire(sender_id: int, origin: Vector2, dir: Vector2) -> void:
 		return
 	if shooter.has_method("is_alive") and not shooter.is_alive():
 		return
+	# РПГ доступна только участникам идущего матча в пещере.
+	if not is_rpg_allowed(sender_id):
+		return
 
 	var now := Time.get_ticks_msec() / 1000.0
 	if now - float(_rpg_last_shot.get(sender_id, -100.0)) < RPG_COOLDOWN:
@@ -367,7 +452,7 @@ func _server_fire(sender_id: int, origin: Vector2, dir: Vector2) -> void:
 
 	var from := origin
 	var to := from + direction * RPG_RANGE
-	var query := PhysicsRayQueryParameters2D.create(from, to, 1, [shooter.get_rid()])
+	var query := PhysicsRayQueryParameters2D.create(from, to, 1 | 16, [shooter.get_rid()])
 	query.collide_with_areas = false
 	# Если ствол уже внутри чужого хитбокса (враг вплотную), рейкаст должен это заметить.
 	query.hit_from_inside = true
@@ -438,6 +523,11 @@ func _apply_blast_after(sender_id: int, impact: Vector2, travel: float) -> void:
 	if not is_inside_tree():
 		return
 
+	# В пещере взрыв снимает 25 HP, а не убивает сразу.
+	if cave_minigame != null and cave_minigame.has_method("handle_blast"):
+		if cave_minigame.handle_blast(sender_id, impact):
+			return
+
 	var now := Time.get_ticks_msec() / 1000.0
 	var victims: Array[int] = []
 	for p in get_tree().get_nodes_in_group("players"):
@@ -453,17 +543,147 @@ func _apply_blast_after(sender_id: int, impact: Vector2, travel: float) -> void:
 			victims.append(int(p.name))
 
 	for victim_id in victims:
-		_rpg_dead[victim_id] = true
-		_broadcast_kill(victim_id, sender_id)
+		_schedule_world_kill(victim_id, sender_id)
 
-func _broadcast_kill(victim_id: int, attacker_id: int) -> void:
-	if multiplayer.has_multiplayer_peer():
-		kill_player.rpc(victim_id, attacker_id)
+## Обычная смерть вне матча: взрыв уже виден, а игрок умирает через DEATH_DELAY.
+func _schedule_world_kill(victim_id: int, attacker_id: int) -> void:
+	if _pending_death.has(victim_id):
+		return
+	_pending_death[victim_id] = true
+	await get_tree().create_timer(DEATH_DELAY).timeout
+	_pending_death.erase(victim_id)
+	if not is_inside_tree():
+		return
+	var victim := get_node_or_null(str(victim_id))
+	if victim == null or not is_instance_valid(victim):
+		return
+	if victim.get("is_dead") == true:
+		return
+	_rpg_dead[victim_id] = true
+	_broadcast_kill(victim_id, attacker_id)
+
+# ==========================================
+# ЧАТ-ВЗРЫВ: «БУМММ»
+# ==========================================
+## Игрок пишет в чат «буммм» — через CHAT_BOOM_DELAY секунд он взрывается
+## и сразу умирает, как от попадания РПГ.
+func request_chat_explode(text: String) -> void:
+	if not is_chat_boom_text(text):
+		return
+	if not multiplayer.has_multiplayer_peer():
+		_server_chat_explode(1)
+	elif multiplayer.is_server():
+		_server_chat_explode(multiplayer.get_unique_id())
 	else:
-		kill_player(victim_id, attacker_id)
+		rpc_id(1, "server_chat_explode", text)
+
+## «бум», «бумм», «буммм…», «boom!» — всё считается взрывом.
+@export var boom_triggers: Array[String] = ["АЛХАТБАР", "алах бабах", "алахатбар"]
+@export var allow_elongated: bool = true # Разрешать ли "буууум" и "booooom"
+
+func is_chat_boom_text(text: String) -> bool:
+	var clean := text.strip_edges().to_lower().rstrip("!.,? ")
+	if clean.is_empty():
+		return false
+	
+	if allow_elongated:
+		clean = _collapse_repeats(clean)
+		
+	return clean in boom_triggers
+
+func _collapse_repeats(s: String) -> String:
+	var result := ""
+	var last_char := ""
+	for i in s.length():
+		var ch := s[i]
+		if ch != last_char:
+			result += ch
+			last_char = ch
+	return result
+
+@rpc("any_peer", "reliable")
+func server_chat_explode(text: String) -> void:
+	if not multiplayer.is_server():
+		return
+	if not is_chat_boom_text(text):
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = multiplayer.get_unique_id()
+	_server_chat_explode(sender_id)
+
+func _server_chat_explode(victim_id: int) -> void:
+	var victim := get_node_or_null(str(victim_id))
+	if victim == null or not is_instance_valid(victim):
+		return
+	if _rpg_dead.has(victim_id):
+		return
+	if _pending_death.has(victim_id):
+		return
+	if _chat_boom_pending.has(victim_id):
+		return
+	if victim.get("is_dead") == true:
+		return
+	if float(_rpg_grace.get(victim_id, 0.0)) > Time.get_ticks_msec() / 1000.0:
+		return
+
+	# Фитиль: «буммм» сначала висит в чате, взрыв и смерть — через паузу.
+	_chat_boom_pending[victim_id] = true
+	await get_tree().create_timer(CHAT_BOOM_DELAY).timeout
+	_chat_boom_pending.erase(victim_id)
+	if not is_inside_tree():
+		return
+	victim = get_node_or_null(str(victim_id))
+	if victim == null or not is_instance_valid(victim):
+		return
+	if victim.get("is_dead") == true:
+		return
+
+	var impact: Vector2 = victim.global_position + Vector2(0.0, -24.0)
+	_broadcast_chat_boom(impact)
+	_apply_chat_blast(victim_id, impact)
+
+## Взрыв сразу на месте игрока: ракета не летит, виден только взрыв и тряска.
+func _broadcast_chat_boom(impact: Vector2) -> void:
+	if multiplayer.has_multiplayer_peer():
+		chat_boom_fx.rpc(impact)
+	else:
+		chat_boom_fx(impact)
 
 @rpc("authority", "call_local", "reliable")
-func kill_player(victim_id: int, attacker_id: int) -> void:
+func chat_boom_fx(impact: Vector2) -> void:
+	var blast: Node2D = load("res://scenes/explosion.gd").new()
+	blast.radius = RPG_BLAST_RADIUS
+	blast.position = impact
+	add_child(blast)
+	_shake_after(0.0, impact)
+
+func _apply_chat_blast(victim_id: int, impact: Vector2) -> void:
+	var victim := get_node_or_null(str(victim_id))
+	if victim == null or not is_instance_valid(victim):
+		return
+
+	# В идущем матче пещеры — обычный урон РПГ; -1 значит «без стрелка»,
+	# чтобы убийство не засчиталось никому.
+	if is_rpg_allowed(victim_id):
+		if cave_minigame != null and cave_minigame.has_method("handle_blast"):
+			cave_minigame.handle_blast(-1, impact, CHAT_BOOM_DAMAGE, false)
+			return
+
+	if victim.get("is_dead") == true:
+		return
+	# «Буммм» убивает сразу вместе со взрывом, без дополнительной задержки.
+	_rpg_dead[victim_id] = true
+	_broadcast_kill(victim_id, victim_id)
+
+func _broadcast_kill(victim_id: int, attacker_id: int, ghost: bool = false) -> void:
+	if multiplayer.has_multiplayer_peer():
+		kill_player.rpc(victim_id, attacker_id, ghost)
+	else:
+		kill_player(victim_id, attacker_id, ghost)
+
+@rpc("authority", "call_local", "reliable")
+func kill_player(victim_id: int, attacker_id: int, ghost: bool = false) -> void:
 	var victim := get_node_or_null(str(victim_id))
 	if victim == null:
 		return
@@ -481,19 +701,30 @@ func kill_player(victim_id: int, attacker_id: int) -> void:
 
 	var chat_log := get_node_or_null("CanvasLayer/UIRoot/Chatroot/ChatLog")
 	if chat_log:
-		chat_log.append_text("[Система]: " + attacker_nick + " разнёс " + victim_nick + " в кровавую смесь 🩸\n")
+		if attacker_id < 0 or attacker_id == victim_id:
+			chat_log.append_text("[Система]: " + victim_nick + " разнёс сам себя в кровавую смесь 💥\n")
+		else:
+			chat_log.append_text("[Система]: " + attacker_nick + " разнёс " + victim_nick + " в кровавую смесь 🩸\n")
+		chat_log.scroll_to_line(maxi(0, chat_log.get_line_count() - 1))
 
-	if victim.has_method("die"):
+	if victim.has_method("become_ghost") and ghost:
+		victim.become_ghost()
+	elif victim.has_method("die"):
 		victim.die()
 
 	if victim_id == multiplayer.get_unique_id():
-		if victim.has_method("shake_camera"):
-			victim.shake_camera(11.0, 0.45)
-		_show_death_overlay()
 		var menu := get_node_or_null("CanvasLayer/UIRoot/PlayerMenu")
-		if menu:
-			menu.visible = false
-		_hide_gift_popup()
+		if ghost:
+			# Призрак продолжает наблюдать за ареной.
+			if menu:
+				menu.visible = false
+		else:
+			if victim.has_method("shake_camera"):
+				victim.shake_camera(11.0, 0.45)
+			_show_death_overlay()
+			if menu:
+				menu.visible = false
+			_hide_gift_popup()
 
 func request_revive() -> void:
 	if not multiplayer.has_multiplayer_peer():
@@ -526,6 +757,8 @@ func player_revived(id: int) -> void:
 	var player := get_node_or_null(str(id))
 	if player != null and player.has_method("revive"):
 		player.revive()
+	if cave_minigame != null and cave_minigame.has_method("on_player_revived"):
+		cave_minigame.on_player_revived(id)
 	if id == multiplayer.get_unique_id():
 		_hide_death_overlay()
 
@@ -552,28 +785,10 @@ func _build_rpg_hud() -> void:
 
 	_death_overlay = ColorRect.new()
 	_death_overlay.name = "DeathOverlay"
-	_death_overlay.color = Color(0.55, 0.02, 0.10, 0.0)
+	_death_overlay.color = Color(0.45, 0.02, 0.08, 0.0)
 	_death_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_death_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ui_root.add_child(_death_overlay)
-
-	_death_label = Label.new()
-	_death_label.name = "DeathLabel"
-	_death_label.text = "ВАС РАЗНЕСЛО ИЗ РПГ"
-	_death_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_death_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_death_label.add_theme_font_size_override("font_size", 34)
-	_death_label.add_theme_color_override("font_color", Color(1, 1, 1, 1))
-	_death_label.add_theme_color_override("font_outline_color", Color(0.15, 0.02, 0.04, 1))
-	_death_label.add_theme_constant_override("outline_size", 8)
-	_death_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_death_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	_death_label.offset_left = -320.0
-	_death_label.offset_top = -40.0
-	_death_label.offset_right = 320.0
-	_death_label.offset_bottom = 40.0
-	_death_label.modulate.a = 0.0
-	ui_root.add_child(_death_label)
 
 	var panel := Panel.new()
 	panel.name = "RPGHud"
@@ -585,8 +800,6 @@ func _build_rpg_hud() -> void:
 	panel.offset_bottom = -14.0
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.11, 0.08, 0.16, 0.82)
-	style.border_color = Color(0.78, 0.50, 0.90, 0.9)
-	style.set_border_width_all(2)
 	style.set_corner_radius_all(8)
 	style.set_content_margin_all(6)
 	panel.add_theme_stylebox_override("panel", style)
@@ -641,27 +854,30 @@ func _update_rpg_hud() -> void:
 		_local_player = get_tree().get_first_node_in_group("local_player")
 	if _local_player != null and _local_player.has_method("get_cooldown_ratio"):
 		_rpg_bar.value = _local_player.get_cooldown_ratio()
+	if _rpg_hud != null:
+		var allowed := false
+		if _local_player != null and _local_player.name.is_valid_int():
+			allowed = is_rpg_allowed(int(_local_player.name))
+		_rpg_hud.visible = allowed
 
 func _show_death_overlay() -> void:
-	if _death_label == null or _death_overlay == null:
+	if _death_overlay == null:
 		return
 	if _death_tween != null and _death_tween.is_valid():
 		_death_tween.kill()
-	_death_label.modulate.a = 0.0
 	_death_overlay.color.a = 0.0
 
+	# Просто закрашиваем экран красным — без текста; держим до возрождения.
 	var t := create_tween()
 	_death_tween = t
-	t.tween_property(_death_label, "modulate:a", 1.0, 0.15)
-	t.parallel().tween_property(_death_overlay, "color:a", 0.28, 0.15)
-	t.tween_interval(1.7)
-	t.tween_property(_death_label, "modulate:a", 0.0, 0.45)
-	t.parallel().tween_property(_death_overlay, "color:a", 0.0, 0.45)
+	t.tween_property(_death_overlay, "color:a", 0.65, 0.15)
 
 func _hide_death_overlay() -> void:
 	if _death_tween != null and _death_tween.is_valid():
 		_death_tween.kill()
-	if _death_label != null:
-		_death_label.modulate.a = 0.0
 	if _death_overlay != null:
 		_death_overlay.color.a = 0.0
+
+func _exit_tree() -> void:
+	# Хост мог выйти из мира — выключаем UDP-ответчик, чтобы не держать порт.
+	LanDiscovery.stop_host()

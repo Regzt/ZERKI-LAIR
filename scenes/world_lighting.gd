@@ -81,18 +81,80 @@ var _snow_emitters: Array[Dictionary] = []
 var _nodes: Array[Node] = []
 var _ambient: CanvasModulate
 var _post_layer: CanvasLayer
+var _quality := "high"
+var _occluders_enabled := true
+var _bush_glow_step := 1
+var _fx_accum := 0.0
 
 
 func _ready() -> void:
 	_light_texture = _make_light_texture(LIGHT_TEXTURE_SIZE)
 	_soft_dot = _make_soft_dot(128)
+	_quality = GameSettings.get_effective_quality()
+	_apply_quality_settings()
 	_build()
 	get_tree().node_added.connect(_on_node_added)
 	for player in get_tree().get_nodes_in_group("players"):
 		_attach_to_player.call_deferred(player)
+	if not GameSettings.quality_applied.is_connected(_on_quality_changed):
+		GameSettings.quality_applied.connect(_on_quality_changed)
 
 
-func _process(_delta: float) -> void:
+func _on_quality_changed(level: String) -> void:
+	_quality = level
+	_apply_quality_settings()
+	_rebuild()
+
+
+## Пресеты качества. Они переопределяют экспортированные настройки
+## освещения, чтобы слабый ноутбук не тонул в тенях и пост-обработке.
+func _apply_quality_settings() -> void:
+	match _quality:
+		"low":
+			lamp_shadows = false
+			lantern_shadows = false
+			player_occluders = false
+			enable_post_process = false
+			snow = false
+			lamp_flicker = false
+			lamps_x = 1
+			lamps_y = 1
+			_occluders_enabled = false
+			_bush_glow_step = 0
+		"medium":
+			lamp_shadows = false
+			lantern_shadows = true
+			player_occluders = true
+			enable_post_process = true
+			snow = true
+			snow_amount = 35
+			lamp_flicker = true
+			lamps_x = 2
+			lamps_y = 2
+			_occluders_enabled = true
+			_bush_glow_step = 2
+		_:
+			lamp_shadows = true
+			lantern_shadows = true
+			player_occluders = true
+			enable_post_process = true
+			snow = true
+			snow_amount = 70
+			lamp_flicker = true
+			lamps_x = 2
+			lamps_y = 2
+			_occluders_enabled = true
+			_bush_glow_step = 1
+
+
+func _process(delta: float) -> void:
+	# Мерцание ламп и пересчёт снега не нужно делать каждый кадр:
+	# 12–15 обновлений в секунду выглядят так же, но экономят CPU.
+	_fx_accum += delta
+	if _fx_accum < 0.08:
+		return
+	_fx_accum = 0.0
+
 	if lamp_flicker and not _lamps.is_empty():
 		var t := Time.get_ticks_msec() / 1000.0
 		for entry in _lamps:
@@ -115,6 +177,8 @@ func _process(_delta: float) -> void:
 	# Держим снегопад на весь экран при любом зуме камеры.
 	# Заодно выкидываем записи, чьи камера/частицы уже удалены:
 	# у чужих игроков Camera2D освобождается, а снег мог успеть к ней прицепиться.
+	if _snow_emitters.is_empty():
+		return
 	var alive_snow: Array[Dictionary] = []
 	for entry in _snow_emitters:
 		var particles = entry.get("particles")
@@ -302,6 +366,8 @@ func _is_clear_cell(walls: TileMapLayer, cell: Vector2i, radius: int) -> bool:
 # Стены -> окклюдеры теней
 # --------------------------------------------------------------------------
 func _build_occluders(walls: TileMapLayer) -> void:
+	if not _occluders_enabled:
+		return
 	for child in walls.get_children():
 		if child is LightOccluder2D and str(child.name).begins_with("LightOccluder") and not child.is_queued_for_deletion():
 			return
@@ -310,7 +376,9 @@ func _build_occluders(walls: TileMapLayer) -> void:
 	if polygons.is_empty():
 		return
 
-	for cell in walls.get_used_cells():
+	var cells := walls.get_used_cells()
+	for i in cells.size():
+		var cell: Vector2i = cells[i]
 		for polygon in polygons:
 			var occluder := LightOccluder2D.new()
 			occluder.name = "LightOccluder%d" % _nodes.size()
@@ -319,7 +387,8 @@ func _build_occluders(walls: TileMapLayer) -> void:
 			occluder.position = walls.map_to_local(cell)
 			walls.add_child(occluder)
 			_nodes.append(occluder)
-		_spawn_bush_glow(walls.to_global(walls.map_to_local(cell)))
+		if _bush_glow_step > 0 and i % _bush_glow_step == 0:
+			_spawn_bush_glow(walls.to_global(walls.map_to_local(cell)))
 
 
 ## Строит окклюдеры по реальному силуэту тайла (по альфа-каналу), а не по
@@ -459,6 +528,8 @@ func _attach_to_player(player: Node2D) -> void:
 
 
 func _spawn_snow(camera: Camera2D, player: Node2D) -> void:
+	if snow_amount <= 0:
+		return
 	var particles := CPUParticles2D.new()
 	particles.name = "Snow"
 	particles.texture = _make_soft_dot(64)
@@ -506,6 +577,8 @@ func _make_soft_dot(size: int) -> GradientTexture2D:
 # Пост-обработка
 # --------------------------------------------------------------------------
 func _build_post_process() -> void:
+	if not enable_post_process:
+		return
 	var shader := load("res://shaders/post_process.gdshader") as Shader
 	if shader == null:
 		push_warning("WorldLighting: не найден post_process.gdshader, пост-обработка пропущена.")
@@ -520,6 +593,10 @@ func _build_post_process() -> void:
 	material.set_shader_parameter("saturation", saturation)
 	material.set_shader_parameter("shadow_lift", shadow_lift)
 	material.set_shader_parameter("shadow_tint", Vector3(shadow_tint.r, shadow_tint.g, shadow_tint.b))
+	# На среднем качестве bloom дешевле: 4 выборки вместо 8.
+	var high := _quality == "high"
+	material.set_shader_parameter("bloom_taps", 8 if high else 4)
+	material.set_shader_parameter("aberration", 0.30 if high else 0.15)
 
 	_post_layer = CanvasLayer.new()
 	_post_layer.name = "PostProcess"

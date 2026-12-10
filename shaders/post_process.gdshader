@@ -12,6 +12,8 @@ uniform float bloom_strength : hint_range(0.0, 2.0) = 0.50;
 uniform float bloom_threshold : hint_range(0.0, 1.0) = 0.66;
 uniform float bloom_softness : hint_range(0.01, 1.0) = 0.30;
 uniform float bloom_radius : hint_range(0.0, 12.0) = 3.5;
+// Количество выборок bloom: 4 на среднем качестве, 8 на высоком.
+uniform int bloom_taps : hint_range(1, 8) = 8;
 
 // Объектив и виньетка
 uniform float vignette_strength : hint_range(0.0, 1.5) = 0.62;
@@ -51,6 +53,9 @@ void fragment() {
 	// почти не отличается от 12 выборок, но заметно легче для GPU.
 	vec3 bloom = vec3(0.0);
 	for (int i = 0; i < 8; i++) {
+		if (i >= bloom_taps) {
+			break;
+		}
 		float a = float(i) * 0.7853982; // 45 градусов
 		float r = 1.0 + mod(float(i), 2.0) * 1.4;
 		vec2 off = vec2(cos(a), sin(a)) * px * bloom_radius * r;
@@ -59,7 +64,7 @@ void fragment() {
 		s *= smoothstep(bloom_threshold, bloom_threshold + bloom_softness, lum);
 		bloom += s;
 	}
-	bloom /= 8.0;
+	bloom /= max(float(bloom_taps), 1.0);
 	col += bloom * bloom_strength;
 
 	// Виньетка с поправкой на соотношение сторон.

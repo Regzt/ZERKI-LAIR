@@ -1,18 +1,103 @@
 extends CanvasLayer
 
+## Чат в обычном мире: по умолчанию почти прозрачная строка ввода
+## в правом нижнем углу. При фокусе раскрывается весь лог.
+const CHAT_IDLE_ALPHA := 0.22
+const CHAT_PEEK_TIME := 6.0
+
+var _chat_root: Control
+var _chat_log: RichTextLabel
+var _chat_input: LineEdit
+var _chat_peek_left := 0.0
+var _chat_last_len := 0
+var _touch_chat := false
+
 func _ready() -> void:
+	_chat_root = get_node_or_null("UIRoot/Chatroot")
+	_chat_log = get_node_or_null("UIRoot/Chatroot/ChatLog") as RichTextLabel
+	_chat_input = get_node_or_null("UIRoot/Chatroot/ChatInput") as LineEdit
+	# На телефоне чатом управляет TouchControls (кнопка «Чат»).
+	_touch_chat = _is_touch_ui()
+
 	var input_node = $UIRoot/Chatroot/ChatInput
 	if input_node:
 		input_node.text_submitted.connect(_on_chat_submitted)
 		input_node.focus_entered.connect(_on_chat_focus_entered)
 		input_node.focus_exited.connect(_on_chat_focus_exited)
+
+	if not _touch_chat:
+		_apply_chat_idle()
 		
 	var exit_btn = get_tree().current_scene.find_child("ExitButton", true, false)
 	if exit_btn:
 		exit_btn.pressed.connect(_on_exit_pressed)
+	_build_settings_button()
+
+
+func _is_touch_ui() -> bool:
+	var touch := get_node_or_null("/root/TouchControls")
+	return touch != null and bool(touch.get("_enabled"))
+
+
+func _apply_chat_idle() -> void:
+	if _chat_root != null:
+		_chat_root.modulate = Color(1, 1, 1, CHAT_IDLE_ALPHA)
+	if _chat_log != null:
+		_chat_log.visible = false
+	if _chat_input != null:
+		_chat_input.visible = true
+
+
+func _apply_chat_open() -> void:
+	if _chat_root != null:
+		_chat_root.modulate = Color.WHITE
+	if _chat_log != null:
+		_chat_log.visible = true
+
+
+func _peek_chat() -> void:
+	if _touch_chat or _chat_log == null:
+		return
+	if _chat_input != null and _chat_input.has_focus():
+		return
+	_chat_log.visible = true
+	if _chat_root != null:
+		_chat_root.modulate = Color.WHITE
+	_chat_peek_left = CHAT_PEEK_TIME
+
+func _build_settings_button() -> void:
+	var ui_root := get_node_or_null("UIRoot")
+	if ui_root == null:
+		return
+	var btn := Button.new()
+	btn.name = "SettingsButton"
+	btn.text = "⚙ Настройки"
+	btn.tooltip_text = "Разрешение, качество, звук и управление (Esc)"
+	btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	btn.offset_left = -178.0
+	btn.offset_top = 10.0
+	btn.offset_right = -12.0
+	btn.offset_bottom = 48.0
+	btn.mouse_filter = Control.MOUSE_FILTER_STOP
+	btn.pressed.connect(func() -> void:
+		if SettingsMenu.has_method("open"):
+			SettingsMenu.open()
+	)
+	ui_root.add_child(btn)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel") and not SettingsMenu.is_open():
+		var invite := get_node_or_null("UIRoot/InvitePopup")
+		var xo := get_node_or_null("UIRoot/XO_GamePanel")
+		if (invite == null or not invite.visible) and (xo == null or not xo.visible):
+			SettingsMenu.open()
+			get_viewport().set_input_as_handled()
 
 # ЧАТ 
 func _on_chat_focus_entered() -> void:
+	_chat_peek_left = 0.0
+	if not _touch_chat:
+		_apply_chat_open()
 	var players = get_tree().get_nodes_in_group("local_player")
 	if players.size() > 0: players[0].network_show_bubble.rpc("", true)
 
@@ -21,6 +106,8 @@ func _on_chat_focus_exited() -> void:
 	if players.size() > 0:
 		var bubble = players[0].find_child("ChatBubble", true, false)
 		if bubble and bubble.label.text == "...": bubble.panel.hide()
+	if not _touch_chat and (_chat_input == null or not _chat_input.has_focus()):
+		_apply_chat_idle()
 
 func _on_chat_submitted(new_text: String) -> void:
 	var text = new_text.strip_edges()
@@ -28,12 +115,17 @@ func _on_chat_submitted(new_text: String) -> void:
 	receive_message.rpc(GameState.nickname, text)
 	var players = get_tree().get_nodes_in_group("local_player")
 	if players.size() > 0: players[0].network_show_bubble.rpc(text, false)
+	# «Буммм» — в игрока прилетает ракета, как от выстрела РПГ.
+	var world := get_parent()
+	if world != null and world.has_method("request_chat_explode"):
+		world.request_chat_explode(text)
 	$UIRoot/Chatroot/ChatInput.text = ""
 	$UIRoot/Chatroot/ChatInput.release_focus()
 
 @rpc("any_peer", "call_local", "reliable")
 func receive_message(sender_name: String, text: String) -> void:
 	$UIRoot/Chatroot/ChatLog.append_text("[" + sender_name + "]: " + text + "\n")
+	_peek_chat()
 
 # ВЫХОД ИЗ МИРА 
 func _on_exit_pressed() -> void:
@@ -51,6 +143,7 @@ var xo_p2_id: int = -1
 var xo_turn: int = 1 
 var xo_active: bool = false
 var current_inviter_id: int = -1
+var _ui_accum := 0.0
 
 # ПРИГЛАШЕНИЕ 
 @rpc("any_peer", "reliable")
@@ -69,8 +162,6 @@ func receive_invite(inviter_id: int, inviter_name: String) -> void:
 		popup.visible = true
 		popup.get_node("VBoxContainer/Label").text = inviter_name + " приглашает вас в XO!"
 		
-		# СООБЩЕНИЕ В ЧАТ О ПРИГЛАШЕНИИ
-		$UIRoot/Chatroot/ChatLog.append_text("[Система]: " + inviter_name + " приглашает вас в XO! 🎮\n")
 		
 		var accept_btn = popup.get_node("VBoxContainer/HBoxContainer/AcceptBtn")
 		var decline_btn = popup.get_node("VBoxContainer/HBoxContainer/DeclineBtn")
@@ -99,7 +190,7 @@ func _on_invite_decline(inviter_id: int) -> void:
 
 @rpc("any_peer", "reliable")
 func invite_declined() -> void:
-	$UIRoot/Chatroot/ChatLog.append_text("[Система]: Игрок отказался играть с вами. 😢\n")
+	pass
 
 # --- СЕРВЕРНЫЕ КОМАНДЫ ---
 @rpc("any_peer", "reliable")
@@ -256,13 +347,10 @@ func end_game(winner: int) -> void:
 	
 	if winner == 0: 
 		turn_label.text = "Ничья! 🤝"
-		$UIRoot/Chatroot/ChatLog.append_text("[Система]: Ничья\n")
 	elif (winner == 1 and my_id == xo_p1_id) or (winner == 2 and my_id == xo_p2_id): 
 		turn_label.text = "Вы победили! 🎉"
-		$UIRoot/Chatroot/ChatLog.append_text("[Система]: Вы победили!\n")
 	else: 
 		turn_label.text = "Вы проиграли... 💀"
-		$UIRoot/Chatroot/ChatLog.append_text("[Система]: Вы проиграли\n")
 		
 	await get_tree().create_timer(3.0).timeout
 	$UIRoot/XO_GamePanel.visible = false
@@ -284,24 +372,52 @@ func cancel_xo_client() -> void:
 	
 	xo_active = false
 	$UIRoot/XO_GamePanel.visible = false
-	$UIRoot/Chatroot/ChatLog.append_text("[Система]: Игра завершена\n")
 # Вызывается, когда сервер сообщает, что кто-то отключился
 func on_player_disconnected(id: int) -> void:
 	# 1. Проверяем окно приглашения (если отключился тот, кто приглашал)
 	if id == current_inviter_id and $UIRoot/InvitePopup.visible:
 		$UIRoot/InvitePopup.visible = false
-		$UIRoot/Chatroot/ChatLog.append_text("[Система]: Игрок, отправивший приглашение, отключился. 😢\n")
 		current_inviter_id = -1
 
 	# 2. Проверяем игру в XO (если отключился один из игроков в сессии)
 	if xo_active and (id == xo_p1_id or id == xo_p2_id):
 		xo_active = false
 		$UIRoot/XO_GamePanel.visible = false
-		$UIRoot/Chatroot/ChatLog.append_text("[Система]: Противник отключился. Игра в крестики-нолики завершена. 🏳️\n")
 		xo_p1_id = -1
 		xo_p2_id = -1
 
-func _process(_delta: float) -> void:
+func _input(event: InputEvent) -> void:
+	# Клик мимо чата снимает фокус со строки ввода, чтобы она снова стала
+	# почти невидимой и не перехватывала управление.
+	if _touch_chat or _chat_input == null or not _chat_input.has_focus():
+		return
+	if event is InputEventMouseButton and event.pressed:
+		var click := event as InputEventMouseButton
+		if click.button_index == MOUSE_BUTTON_LEFT:
+			if _chat_root == null or not _chat_root.get_global_rect().has_point(click.position):
+				_chat_input.release_focus()
+
+func _process(delta: float) -> void:
+	if not _touch_chat:
+		# Любое новое сообщение (включая системное) ненадолго показывает лог.
+		if _chat_log != null:
+			var length := _chat_log.get_parsed_text().length()
+			if length > _chat_last_len and (_chat_input == null or not _chat_input.has_focus()):
+				_peek_chat()
+			_chat_last_len = length
+		if _chat_peek_left > 0.0:
+			if _chat_input != null and _chat_input.has_focus():
+				_chat_peek_left = 0.0
+			else:
+				_chat_peek_left -= delta
+				if _chat_peek_left <= 0.0:
+					_apply_chat_idle()
+
+	# Проверки дистанции для приглашений/крестиков-ноликов не нужны каждый кадр.
+	_ui_accum += delta
+	if _ui_accum < 0.15:
+		return
+	_ui_accum = 0.0
 	var my_player = get_tree().get_first_node_in_group("local_player")
 	if not my_player: return
 	var max_dist = 400.0 # Максимальное расстояние (можешь изменить по вкусу)
@@ -315,7 +431,6 @@ func _process(_delta: float) -> void:
 			if dist > max_dist:
 				popup.visible = false
 				current_inviter_id = -1
-				$UIRoot/Chatroot/ChatLog.append_text("[Система]: Приглашение отменено, так как игрок ушел слишком далеко.\n")
 		else:
 			# Если игрок вообще исчез
 			popup.visible = false
@@ -343,7 +458,7 @@ func _process(_delta: float) -> void:
 @rpc("any_peer", "reliable")
 
 func invite_busy_reply() -> void:
-	$UIRoot/Chatroot/ChatLog.append_text("[Система]: Игрок занят другой игрой и не может принять приглашение. ⛔\n")
+	pass
 
 # ==========================================
 # ПОДАРКИ
@@ -420,10 +535,7 @@ func _deliver_gift(sender_id: int, target_id: int, gift_id: String) -> void:
 func gift_received(sender_nick: String, target_nick: String, target_id: int, gift_id: String) -> void:
 	_apply_gift(sender_nick, target_nick, target_id, gift_id)
 
-## Показывает подарок над головой получателя и пишет строку в чат.
-func _apply_gift(sender_nick: String, target_nick: String, target_id: int, gift_id: String) -> void:
-	var item_name: String = GIFT_NAMES.get(gift_id, "Подарок")
-	$UIRoot/Chatroot/ChatLog.append_text("[" + sender_nick + "] подарил [" + target_nick + "] (" + item_name + ")\n")
+func _apply_gift(_sender_nick: String, _target_nick: String, target_id: int, gift_id: String) -> void:
 
 	var world: Node = get_parent()
 	if world == null:

@@ -16,8 +16,8 @@ func show_typing() -> void:
 
 # Показать само сообщение
 func show_message(text: String) -> void:
-	if text.length() > 50: #показ только 50 символов
-		text = text.substr(0, 47) + "..."
+	if text.length() > 32: # над головой показываем только короткую версию
+		text = text.substr(0, 29) + "..."
 		
 	label.text = text
 	label.modulate = Color(0.826, 0.826, 0.826, 1.0) # текст 

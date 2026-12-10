@@ -5,28 +5,40 @@
 				0.0,
 				0.0
 			],
+			"clothes_rot": 0.0,
+			"clothes_scale": 1.0,
 			"eyes_pos": [
 				0.0,
-				-20.0
+				0.0
 			],
+			"eyes_rot": 0.0,
+			"eyes_scale": 1.0,
 			"hair_pos": [
-				18.0,
-				-4.0
+				0.0,
+				0.0
 			],
+			"hair_rot": 0.0,
+			"hair_scale": 1.0,
 			"hats_pos": [
-				19.0,
-				-3.0
+				1.0,
+				0.0
 			],
+			"hats_rot": 0.0,
+			"hats_scale": 1.0,
 			"head_pos": [
 				0.0,
 				0.0
 			],
+			"head_rot": 0.0,
+			"head_scale": 1.0,
 			"name": "Обычное",
 			"path": "res://assets/character/body/body_0.png",
 			"tail_pos": [
-				10.0,
-				10.0
-			]
+				0.0,
+				0.0
+			],
+			"tail_rot": 0.0,
+			"tail_scale": 1.0
 		},
 		{
 			"clothes_pos": [
@@ -114,40 +126,42 @@
 		},
 		{
 			"clothes_pos": [
-				1.0,
-				0.0
-			],
-			"clothes_scale": 1.0,
-			"eyes_pos": [
-				22.0,
-				1.0
-			],
-			"eyes_scale": 0.95,
-			"hair_pos": [
-				3.0,
+				0.0,
 				-1.0
 			],
-			"hair_rot": 0.0,
-			"hair_scale": 0.25,
-			"hats_pos": [
-				15.0,
-				0.0
+			"clothes_rot": 0.0,
+			"clothes_scale": 0.95,
+			"eyes_pos": [
+				21.0,
+				10.0
 			],
-			"hats_rot": 20.0,
-			"hats_scale": 0.85,
+			"eyes_rot": 1.0,
+			"eyes_scale": 0.9,
+			"hair_pos": [
+				14.0,
+				-2.0
+			],
+			"hair_rot": 0.0,
+			"hair_scale": 0.8,
+			"hats_pos": [
+				18.0,
+				1.0
+			],
+			"hats_rot": 10.0,
+			"hats_scale": 1.0,
 			"head_pos": [
 				-1.0,
-				2.0
+				-10.0
 			],
-			"head_rot": 0.0,
-			"head_scale": 1.0,
+			"head_rot": 61.0,
+			"head_scale": 0.95,
 			"name": "Анимированный",
 			"path": "res://assets/animateiaiaia/animated.png",
 			"tail_pos": [
-				0.0,
-				0.0
+				-1.0,
+				-7.0
 			],
-			"tail_scale": 1.0
+			"tail_scale": 0.4
 		}
 	],
 	"clothes": [
