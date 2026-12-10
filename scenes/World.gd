@@ -25,15 +25,19 @@ const RPG_BLAST_RADIUS := 150.0
 const RPG_COOLDOWN := 1.0
 const RPG_RESPAWN_GRACE := 1.5
 const RPG_PARRY_DAMAGE := 75
+# Урон в матче пещеры — как от одного попадания РПГ (там HP 125 и -25 за взрыв).
+const CHAT_BOOM_DAMAGE := 25
+# «Буммм» срабатывает не сразу: через эту паузу происходит взрыв и смерть.
+const CHAT_BOOM_DELAY := 0.5
 
 var _rpg_last_shot: Dictionary = {}
 var _rpg_dead: Dictionary = {}
 var _rpg_grace: Dictionary = {}
-var _pending_death: Dictionary = {}
 var _chat_boom_pending: Dictionary = {}
 var _rpg_hud: Panel = null
 var _rpg_bar: ProgressBar = null
 var _death_overlay: ColorRect = null
+var _death_label: Label = null
 var _death_tween: Tween = null
 var _local_player: Node = null
 var cave_minigame: Node = null
@@ -144,7 +148,9 @@ func reflect_rocket(parrier_id: int, from: Vector2, dir: Vector2) -> void:
 	var parrier := get_node_or_null(str(parrier_id))
 	if parrier != null:
 		exclude.append(parrier.get_rid())
-	var query := PhysicsRayQueryParameters2D.create(from, to, 1 | 16, exclude)
+	# Слой 2 — игроки: сами они не сталкиваются, но ракета должна
+	# взрываться о них, а не пролетать до дальней стены.
+	var query := PhysicsRayQueryParameters2D.create(from, to, 1 | 16 | 2, exclude)
 	query.collide_with_areas = false
 	query.hit_from_inside = true
 	var hit := get_world_2d().direct_space_state.intersect_ray(query)
@@ -205,6 +211,7 @@ func despawn_player(id: int) -> void:
 	_rpg_dead.erase(id)
 	_rpg_grace.erase(id)
 	_rpg_last_shot.erase(id)
+	_chat_boom_pending.erase(id)
 	if cave_minigame != null and cave_minigame.has_method("on_player_left"):
 		cave_minigame.on_player_left(id)
 	
@@ -472,7 +479,9 @@ func _server_fire(sender_id: int, origin: Vector2, dir: Vector2) -> void:
 
 	var from := origin
 	var to := from + direction * RPG_RANGE
-	var query := PhysicsRayQueryParameters2D.create(from, to, 1 | 16, [shooter.get_rid()])
+	# Слой 2 — игроки: ракета взрывается о чужой хитбокс, хотя игроки
+	# больше не упираются друг в друга при ходьбе.
+	var query := PhysicsRayQueryParameters2D.create(from, to, 1 | 16 | 2, [shooter.get_rid()])
 	query.collide_with_areas = false
 	# Если ствол уже внутри чужого хитбокса (враг вплотную), рейкаст должен это заметить.
 	query.hit_from_inside = true
@@ -563,7 +572,120 @@ func _apply_blast_after(sender_id: int, impact: Vector2, travel: float) -> void:
 			victims.append(int(p.name))
 
 	for victim_id in victims:
-		_schedule_world_kill(victim_id, sender_id)
+		_rpg_dead[victim_id] = true
+		_broadcast_kill(victim_id, sender_id)
+
+# ==========================================
+# ЧАТ-ВЗРЫВ: «БУМММ»
+# ==========================================
+## Игрок пишет в чат «алхатбар» — через CHAT_BOOM_DELAY секунд он взрывается
+## и сразу умирает, как от попадания РПГ.
+func request_chat_explode(text: String) -> void:
+	if not is_chat_boom_text(text):
+		return
+	if not multiplayer.has_multiplayer_peer():
+		_server_chat_explode(1)
+	elif multiplayer.is_server():
+		_server_chat_explode(multiplayer.get_unique_id())
+	else:
+		rpc_id(1, "server_chat_explode", text)
+
+## «алхатбар», «алах бабах», «алахатбар» — всё считается взрывом.
+@export var boom_triggers: Array[String] = ["алхатбар", "алах бабах", "алахатбар"]
+@export var allow_elongated: bool = true # «алхатбааар» тоже сработает
+
+func is_chat_boom_text(text: String) -> bool:
+	var clean := text.strip_edges().to_lower().rstrip("!.,? ")
+	if clean.is_empty():
+		return false
+
+	if allow_elongated:
+		clean = _collapse_repeats(clean)
+
+	return clean in boom_triggers
+
+func _collapse_repeats(s: String) -> String:
+	var result := ""
+	var last_char := ""
+	for i in s.length():
+		var ch := s[i]
+		if ch != last_char:
+			result += ch
+			last_char = ch
+	return result
+
+@rpc("any_peer", "reliable")
+func server_chat_explode(text: String) -> void:
+	if not multiplayer.is_server():
+		return
+	if not is_chat_boom_text(text):
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = multiplayer.get_unique_id()
+	_server_chat_explode(sender_id)
+
+func _server_chat_explode(victim_id: int) -> void:
+	var victim := get_node_or_null(str(victim_id))
+	if victim == null or not is_instance_valid(victim):
+		return
+	if _rpg_dead.has(victim_id):
+		return
+	if _chat_boom_pending.has(victim_id):
+		return
+	if victim.get("is_dead") == true:
+		return
+	if float(_rpg_grace.get(victim_id, 0.0)) > Time.get_ticks_msec() / 1000.0:
+		return
+
+	# Фитиль: «буммм» сначала висит в чате, взрыв и смерть — через паузу.
+	_chat_boom_pending[victim_id] = true
+	await get_tree().create_timer(CHAT_BOOM_DELAY).timeout
+	_chat_boom_pending.erase(victim_id)
+	if not is_inside_tree():
+		return
+	victim = get_node_or_null(str(victim_id))
+	if victim == null or not is_instance_valid(victim):
+		return
+	if victim.get("is_dead") == true:
+		return
+
+	var impact: Vector2 = victim.global_position + Vector2(0.0, -24.0)
+	_broadcast_chat_boom(impact)
+	_apply_chat_blast(victim_id, impact)
+
+## Взрыв сразу на месте игрока: ракета не летит, виден только взрыв и тряска.
+func _broadcast_chat_boom(impact: Vector2) -> void:
+	if multiplayer.has_multiplayer_peer():
+		chat_boom_fx.rpc(impact)
+	else:
+		chat_boom_fx(impact)
+
+@rpc("authority", "call_local", "reliable")
+func chat_boom_fx(impact: Vector2) -> void:
+	var blast: Node2D = load("res://scenes/explosion.gd").new()
+	blast.radius = RPG_BLAST_RADIUS
+	blast.position = impact
+	add_child(blast)
+	_shake_after(0.0, impact)
+
+func _apply_chat_blast(victim_id: int, impact: Vector2) -> void:
+	var victim := get_node_or_null(str(victim_id))
+	if victim == null or not is_instance_valid(victim):
+		return
+
+	# В идущем матче пещеры — обычный урон РПГ; -1 значит «без стрелка»,
+	# чтобы убийство не засчиталось никому.
+	if is_rpg_allowed(victim_id):
+		if cave_minigame != null and cave_minigame.has_method("handle_blast"):
+			cave_minigame.handle_blast(-1, impact, CHAT_BOOM_DAMAGE, false)
+			return
+
+	if victim.get("is_dead") == true:
+		return
+	# «Буммм» убивает сразу вместе со взрывом, без дополнительной задержки.
+	_rpg_dead[victim_id] = true
+	_broadcast_kill(victim_id, victim_id)
 
 func _broadcast_kill(victim_id: int, attacker_id: int, ghost: bool = false) -> void:
 	if multiplayer.has_multiplayer_peer():
@@ -590,7 +712,10 @@ func kill_player(victim_id: int, attacker_id: int, ghost: bool = false) -> void:
 
 	var chat_log := get_node_or_null("CanvasLayer/UIRoot/Chatroot/ChatLog")
 	if chat_log:
-		chat_log.append_text("[Система]: " + attacker_nick + " разнёс " + victim_nick + " в кровавую смесь 🩸\n")
+		if attacker_id < 0 or attacker_id == victim_id:
+			chat_log.append_text("[Система]: " + victim_nick + " разнёс сам себя в кровавую смесь 💥\n")
+		else:
+			chat_log.append_text("[Система]: " + attacker_nick + " разнёс " + victim_nick + " в кровавую смесь 🩸\n")
 		chat_log.scroll_to_line(maxi(0, chat_log.get_line_count() - 1))
 
 	if victim.has_method("become_ghost") and ghost:
@@ -671,10 +796,28 @@ func _build_rpg_hud() -> void:
 
 	_death_overlay = ColorRect.new()
 	_death_overlay.name = "DeathOverlay"
-	_death_overlay.color = Color(0.45, 0.02, 0.08, 0.0)
+	_death_overlay.color = Color(0.55, 0.02, 0.10, 0.0)
 	_death_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_death_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ui_root.add_child(_death_overlay)
+
+	_death_label = Label.new()
+	_death_label.name = "DeathLabel"
+	_death_label.text = "ВАС РАЗНЕСЛО ИЗ РПГ"
+	_death_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_death_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_death_label.add_theme_font_size_override("font_size", 34)
+	_death_label.add_theme_color_override("font_color", Color(1, 1, 1, 1))
+	_death_label.add_theme_color_override("font_outline_color", Color(0.15, 0.02, 0.04, 1))
+	_death_label.add_theme_constant_override("outline_size", 8)
+	_death_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_death_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	_death_label.offset_left = -320.0
+	_death_label.offset_top = -40.0
+	_death_label.offset_right = 320.0
+	_death_label.offset_bottom = 40.0
+	_death_label.modulate.a = 0.0
+	ui_root.add_child(_death_label)
 
 	var panel := Panel.new()
 	panel.name = "RPGHud"
@@ -747,20 +890,26 @@ func _update_rpg_hud() -> void:
 		_rpg_hud.visible = allowed
 
 func _show_death_overlay() -> void:
-	if _death_overlay == null:
+	if _death_label == null or _death_overlay == null:
 		return
 	if _death_tween != null and _death_tween.is_valid():
 		_death_tween.kill()
+	_death_label.modulate.a = 0.0
 	_death_overlay.color.a = 0.0
 
-	# Просто закрашиваем экран красным — без текста; держим до возрождения.
 	var t := create_tween()
 	_death_tween = t
-	t.tween_property(_death_overlay, "color:a", 0.65, 0.15)
+	t.tween_property(_death_label, "modulate:a", 1.0, 0.15)
+	t.parallel().tween_property(_death_overlay, "color:a", 0.28, 0.15)
+	t.tween_interval(1.7)
+	t.tween_property(_death_label, "modulate:a", 0.0, 0.45)
+	t.parallel().tween_property(_death_overlay, "color:a", 0.0, 0.45)
 
 func _hide_death_overlay() -> void:
 	if _death_tween != null and _death_tween.is_valid():
 		_death_tween.kill()
+	if _death_label != null:
+		_death_label.modulate.a = 0.0
 	if _death_overlay != null:
 		_death_overlay.color.a = 0.0
 

@@ -60,8 +60,18 @@ const ISO_DIM := 0.61
 ## Звуки автомата.
 const LEVER_SFX_PATH := "res://assets/sfx/lever_pull.wav"
 const SPIN_SFX_PATH := "res://assets/sfx/spin_loop.wav"
+const REEL_SFX_PATH := "res://assets/sfx/reel_loop.wav"
 const LEVER_SFX_DB := -2.0
 const SPIN_SFX_DB := -7.0
+const REEL_SFX_DB := -16.0
+const WIN_SFX_PATH := "res://assets/sfx/win_coins.wav"
+const JACKPOT_SFX_PATH := "res://assets/sfx/jackpot_coins.wav"
+const WIN_SFX_DB := -4.0
+const JACKPOT_SFX_DB := -2.5
+## Три барабана звучат чуть по-разному, чтобы не сливаться в один тон.
+const REEL_SFX_PITCH: Array[float] = [0.92, 1.0, 1.08]
+## Музыка крутки вступает только после того, как отзвучит рычаг (0.66 с).
+const SPIN_MUSIC_DELAY := 0.72
 ## Лёгкий откат барабанов перед стартом (anticipation).
 const ANTICIPATION := 0.14
 ## Время разгона барабанов до полной скорости.
@@ -122,7 +132,13 @@ var _lever = null
 var _reels_row: HBoxContainer = null
 var _sfx_lever: AudioStreamPlayer = null
 var _sfx_spin: AudioStreamPlayer = null
+var _sfx_reels: Array[AudioStreamPlayer] = []
+var _sfx_win: AudioStreamPlayer = null
+var _win_stream: AudioStream = null
+var _jackpot_stream: AudioStream = null
 var _spin_fade: Tween = null
+var _reel_in_fade: Tween = null
+var _reel_fades: Array = [null, null, null]
 var _spin_elapsed := 0.0
 var _intrigue := false
 
@@ -297,26 +313,122 @@ func _setup_sfx() -> void:
 	_sfx_spin.volume_db = SPIN_SFX_DB
 	add_child(_sfx_spin)
 
+	var reel_stream: AudioStream = null
+	if ResourceLoader.exists(REEL_SFX_PATH):
+		reel_stream = load(REEL_SFX_PATH)
+		if reel_stream is AudioStreamWAV:
+			var rwav := reel_stream as AudioStreamWAV
+			var rframes := int(round(rwav.get_length() * rwav.mix_rate))
+			rwav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+			rwav.loop_begin = 0
+			rwav.loop_end = maxi(rframes, 1)
+	if ResourceLoader.exists(WIN_SFX_PATH):
+		_win_stream = load(WIN_SFX_PATH)
+	if ResourceLoader.exists(JACKPOT_SFX_PATH):
+		_jackpot_stream = load(JACKPOT_SFX_PATH)
+	_sfx_win = AudioStreamPlayer.new()
+	_sfx_win.name = "WinSfx"
+	_sfx_win.bus = bus
+	_sfx_win.volume_db = WIN_SFX_DB
+	add_child(_sfx_win)
+
+	for i in 3:
+		var rp := AudioStreamPlayer.new()
+		rp.name = "ReelSfx%d" % i
+		rp.stream = reel_stream
+		rp.bus = bus
+		rp.volume_db = REEL_SFX_DB
+		rp.pitch_scale = REEL_SFX_PITCH[i]
+		add_child(rp)
+		_sfx_reels.append(rp)
+
+## Звон монет при выигрыше: для джекпота — отдельная, более крупная версия.
+func _play_win_sfx(jackpot: bool) -> void:
+	if _sfx_win == null:
+		return
+	var stream: AudioStream = _jackpot_stream if jackpot else _win_stream
+	if stream == null:
+		return
+	_sfx_win.stop()
+	_sfx_win.stream = stream
+	_sfx_win.volume_db = JACKPOT_SFX_DB if jackpot else WIN_SFX_DB
+	_sfx_win.play()
+
 func _play_lever_sfx() -> void:
 	if _sfx_lever != null and _sfx_lever.stream != null:
 		_sfx_lever.play()
 
 func _start_spin_sfx() -> void:
+	_start_reel_sfx()
 	if _sfx_spin == null or _sfx_spin.stream == null:
 		return
 	if _spin_fade != null and _spin_fade.is_valid():
 		_spin_fade.kill()
-	_sfx_spin.volume_db = SPIN_SFX_DB
-	_sfx_spin.play()
+	# Музыка молчит, пока звучит рычаг, и вступает с началом лупа.
+	_sfx_spin.stop()
+	_sfx_spin.volume_db = -30.0
+	_spin_fade = create_tween()
+	_spin_fade.tween_interval(SPIN_MUSIC_DELAY)
+	_spin_fade.tween_callback(func() -> void:
+		_sfx_spin.play()
+	)
+	_spin_fade.tween_property(_sfx_spin, "volume_db", SPIN_SFX_DB, 0.25)
+
+func _start_reel_sfx() -> void:
+	if _reel_in_fade != null and _reel_in_fade.is_valid():
+		_reel_in_fade.kill()
+	for i in _sfx_reels.size():
+		var p := _sfx_reels[i]
+		if p.stream == null:
+			continue
+		if i < _reel_fades.size():
+			var old: Tween = _reel_fades[i]
+			if old != null and old.is_valid():
+				old.kill()
+		p.stop()
+		p.volume_db = -34.0
+	# Барабаны вступают чуть позже рычага, чтобы не перекрывать его щелчок.
+	_reel_in_fade = create_tween()
+	_reel_in_fade.tween_interval(0.20)
+	_reel_in_fade.tween_callback(func() -> void:
+		for p in _sfx_reels:
+			if p.stream != null:
+				p.play()
+	)
+	for p in _sfx_reels:
+		_reel_in_fade.parallel().tween_property(p, "volume_db", REEL_SFX_DB, 0.18)
+
+func _stop_reel_audio(index: int, fade: float = 0.08) -> void:
+	if index < 0 or index >= _sfx_reels.size():
+		return
+	if index < _reel_fades.size():
+		var old: Tween = _reel_fades[index]
+		if old != null and old.is_valid():
+			old.kill()
+	var p := _sfx_reels[index]
+	if not p.playing:
+		return
+	var tw := create_tween()
+	if index < _reel_fades.size():
+		_reel_fades[index] = tw
+	tw.tween_property(p, "volume_db", -45.0, fade)
+	tw.tween_callback(func() -> void:
+		p.stop()
+		p.volume_db = REEL_SFX_DB
+	)
 
 func _stop_spin_sfx() -> void:
-	if _sfx_spin == null or not _sfx_spin.playing:
-		return
 	if _spin_fade != null and _spin_fade.is_valid():
 		_spin_fade.kill()
+	if _reel_in_fade != null and _reel_in_fade.is_valid():
+		_reel_in_fade.kill()
+	for i in _sfx_reels.size():
+		_stop_reel_audio(i, 0.22)
+	if _sfx_spin == null or not _sfx_spin.playing:
+		return
 	var player := _sfx_spin
 	_spin_fade = create_tween()
-	_spin_fade.tween_property(player, "volume_db", -36.0, 0.22)
+	_spin_fade.tween_property(player, "volume_db", -40.0, 0.22)
 	_spin_fade.tween_callback(func() -> void:
 		player.stop()
 		player.volume_db = SPIN_SFX_DB
@@ -575,6 +687,10 @@ func _do_spin() -> void:
 	if not GameState.spend_coins(SPIN_COST):
 		return
 
+	# Новый запуск обрывает звон монет от прошлого выигрыша, чтобы звуки не липли.
+	if _sfx_win != null:
+		_sfx_win.stop()
+
 	_spinning = true
 	_result_label.text = ""
 	_update_money_ui()
@@ -617,6 +733,7 @@ func _do_spin() -> void:
 	if payout > 0:
 		GameState.add_coins(payout)
 		var jackpot := payout >= PAYOUT_JACKPOT
+		_play_win_sfx(jackpot)
 		var line := ("ДЖЕКПОТ: %d" % payout) if jackpot else ("ВЫИГРЫШ: %d" % payout)
 		_result_label.text = line
 		var col := JACKPOT_COLOR if jackpot else WIN_COLOR
@@ -656,10 +773,13 @@ func _random_symbols() -> Array:
 	for i in 3:
 		result.append(REEL_SYMBOLS[_rng.randi_range(0, REEL_SYMBOLS.size() - 1)])
 	# При «пустом» результате не показываем три одинаковых символа,
-	# чтобы игрок не думал, что выиграл.
+	# чтобы игрок не думал, что выиграл. Замена обязана отличаться от
+	# выпавшего символа, иначе трипс иногда оставался и не оплачивался.
 	if result[0] == result[1] and result[1] == result[2]:
 		var idx := _rng.randi_range(0, 2)
-		result[idx] = REEL_SYMBOLS[(_rng.randi_range(0, REEL_SYMBOLS.size() - 1) + 1) % REEL_SYMBOLS.size()]
+		var base := REEL_SYMBOLS.find(str(result[idx]))
+		var offset := _rng.randi_range(1, REEL_SYMBOLS.size() - 1)
+		result[idx] = REEL_SYMBOLS[(maxi(base, 0) + offset) % REEL_SYMBOLS.size()]
 	return result
 
 ## Готовит уникальный порядок символов для очередного барабана. Стараемся
@@ -768,6 +888,7 @@ func _land_reel(index: int, symbol: String) -> void:
 	t.tween_property(strip, "position:y", target_y, 0.14).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	t.finished.connect(func() -> void:
 		_reel_mode[index] = "idle"
+		_stop_reel_audio(index)
 	)
 
 ## Лёгкий «удар» рамки при остановке барабана.

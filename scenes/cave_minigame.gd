@@ -806,8 +806,12 @@ func _damage(victim_id: int, attacker_id: int, lobby: int, amount: int = HIT_DAM
 	d.hp = hp
 	if hp <= 0:
 		d.dead = true
-		var kills := int(_kills.get(attacker_id, 0)) + 1
-		_kills[attacker_id] = kills
+		# attacker_id < 0 — «без стрелка» (например, взрыв из чата):
+		# такое убийство никому не засчитываем.
+		var kills := 0
+		if attacker_id >= 0:
+			kills = int(_kills.get(attacker_id, 0)) + 1
+			_kills[attacker_id] = kills
 		var world := get_parent()
 		if world != null and world.has_method("broadcast_minigame_kill"):
 			world.broadcast_minigame_kill(victim_id, attacker_id)
@@ -1128,7 +1132,7 @@ func _build_entrance() -> void:
 	var area := Area2D.new()
 	area.name = "EnterArea"
 	area.collision_layer = 0
-	area.collision_mask = 1
+	area.collision_mask = 3
 	var cs := CollisionShape2D.new()
 	var circ := CircleShape2D.new()
 	circ.radius = 155.0
@@ -1267,7 +1271,7 @@ func _build_exit_gate() -> void:
 
 	var area := Area2D.new()
 	area.collision_layer = 0
-	area.collision_mask = 1
+	area.collision_mask = 3
 	var cs := CollisionShape2D.new()
 	var circ := CircleShape2D.new()
 	circ.radius = 92.0
