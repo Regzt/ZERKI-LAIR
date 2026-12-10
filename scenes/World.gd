@@ -29,10 +29,11 @@ const RPG_PARRY_DAMAGE := 75
 var _rpg_last_shot: Dictionary = {}
 var _rpg_dead: Dictionary = {}
 var _rpg_grace: Dictionary = {}
+var _pending_death: Dictionary = {}
+var _chat_boom_pending: Dictionary = {}
 var _rpg_hud: Panel = null
 var _rpg_bar: ProgressBar = null
 var _death_overlay: ColorRect = null
-var _death_label: Label = null
 var _death_tween: Tween = null
 var _local_player: Node = null
 var cave_minigame: Node = null
@@ -562,8 +563,7 @@ func _apply_blast_after(sender_id: int, impact: Vector2, travel: float) -> void:
 			victims.append(int(p.name))
 
 	for victim_id in victims:
-		_rpg_dead[victim_id] = true
-		_broadcast_kill(victim_id, sender_id)
+		_schedule_world_kill(victim_id, sender_id)
 
 func _broadcast_kill(victim_id: int, attacker_id: int, ghost: bool = false) -> void:
 	if multiplayer.has_multiplayer_peer():
@@ -671,28 +671,10 @@ func _build_rpg_hud() -> void:
 
 	_death_overlay = ColorRect.new()
 	_death_overlay.name = "DeathOverlay"
-	_death_overlay.color = Color(0.55, 0.02, 0.10, 0.0)
+	_death_overlay.color = Color(0.45, 0.02, 0.08, 0.0)
 	_death_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_death_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ui_root.add_child(_death_overlay)
-
-	_death_label = Label.new()
-	_death_label.name = "DeathLabel"
-	_death_label.text = "ВАС РАЗНЕСЛО ИЗ РПГ"
-	_death_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_death_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_death_label.add_theme_font_size_override("font_size", 34)
-	_death_label.add_theme_color_override("font_color", Color(1, 1, 1, 1))
-	_death_label.add_theme_color_override("font_outline_color", Color(0.15, 0.02, 0.04, 1))
-	_death_label.add_theme_constant_override("outline_size", 8)
-	_death_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_death_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	_death_label.offset_left = -320.0
-	_death_label.offset_top = -40.0
-	_death_label.offset_right = 320.0
-	_death_label.offset_bottom = 40.0
-	_death_label.modulate.a = 0.0
-	ui_root.add_child(_death_label)
 
 	var panel := Panel.new()
 	panel.name = "RPGHud"
@@ -765,26 +747,20 @@ func _update_rpg_hud() -> void:
 		_rpg_hud.visible = allowed
 
 func _show_death_overlay() -> void:
-	if _death_label == null or _death_overlay == null:
+	if _death_overlay == null:
 		return
 	if _death_tween != null and _death_tween.is_valid():
 		_death_tween.kill()
-	_death_label.modulate.a = 0.0
 	_death_overlay.color.a = 0.0
 
+	# Просто закрашиваем экран красным — без текста; держим до возрождения.
 	var t := create_tween()
 	_death_tween = t
-	t.tween_property(_death_label, "modulate:a", 1.0, 0.15)
-	t.parallel().tween_property(_death_overlay, "color:a", 0.28, 0.15)
-	t.tween_interval(1.7)
-	t.tween_property(_death_label, "modulate:a", 0.0, 0.45)
-	t.parallel().tween_property(_death_overlay, "color:a", 0.0, 0.45)
+	t.tween_property(_death_overlay, "color:a", 0.65, 0.15)
 
 func _hide_death_overlay() -> void:
 	if _death_tween != null and _death_tween.is_valid():
 		_death_tween.kill()
-	if _death_label != null:
-		_death_label.modulate.a = 0.0
 	if _death_overlay != null:
 		_death_overlay.color.a = 0.0
 

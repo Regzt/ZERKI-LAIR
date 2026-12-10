@@ -116,6 +116,10 @@ func _on_chat_submitted(new_text: String) -> void:
 	receive_message.rpc(GameState.nickname, text)
 	var players = get_tree().get_nodes_in_group("local_player")
 	if players.size() > 0: players[0].network_show_bubble.rpc(text, false)
+	# «Буммм» — в игрока прилетает ракета, как от выстрела РПГ.
+	var world := get_parent()
+	if world != null and world.has_method("request_chat_explode"):
+		world.request_chat_explode(text)
 	$UIRoot/Chatroot/ChatInput.text = ""
 	$UIRoot/Chatroot/ChatInput.release_focus()
 
