@@ -576,10 +576,10 @@ func _apply_blast_after(sender_id: int, impact: Vector2, travel: float) -> void:
 		_broadcast_kill(victim_id, sender_id)
 
 # ==========================================
-# ЧАТ-ВЗРЫВ: «БУМММ»
+# ЧАТ-ВЗРЫВ: «АЛЛАХ АКБАР»
 # ==========================================
-## Игрок пишет в чат «алхатбар» — через CHAT_BOOM_DELAY секунд он взрывается
-## и сразу умирает, как от попадания РПГ.
+## Игрок пишет в чат «аллах акбар» или «аллах бабах» — через
+## CHAT_BOOM_DELAY секунд он взрывается и умирает.
 func request_chat_explode(text: String) -> void:
 	if not is_chat_boom_text(text):
 		return
@@ -590,29 +590,16 @@ func request_chat_explode(text: String) -> void:
 	else:
 		rpc_id(1, "server_chat_explode", text)
 
-## «алхатбар», «алах бабах», «алахатбар» — всё считается взрывом.
-@export var boom_triggers: Array[String] = ["алхатбар", "алах бабах", "алахатбар"]
-@export var allow_elongated: bool = true # «алхатбааар» тоже сработает
+## Срабатывают только эти две фразы (регистр и знаки в конце не важны).
+@export var boom_triggers: Array[String] = ["аллах акбар", "аллах бабах"]
 
 func is_chat_boom_text(text: String) -> bool:
 	var clean := text.strip_edges().to_lower().rstrip("!.,? ")
 	if clean.is_empty():
 		return false
-
-	if allow_elongated:
-		clean = _collapse_repeats(clean)
-
+	# Лишние пробелы внутри фразы не мешают: «аллах   акбар» тоже сработает.
+	clean = " ".join(clean.split(" ", false))
 	return clean in boom_triggers
-
-func _collapse_repeats(s: String) -> String:
-	var result := ""
-	var last_char := ""
-	for i in s.length():
-		var ch := s[i]
-		if ch != last_char:
-			result += ch
-			last_char = ch
-	return result
 
 @rpc("any_peer", "reliable")
 func server_chat_explode(text: String) -> void:
@@ -683,18 +670,18 @@ func _apply_chat_blast(victim_id: int, impact: Vector2) -> void:
 
 	if victim.get("is_dead") == true:
 		return
-	# «Буммм» убивает сразу вместе со взрывом, без дополнительной задержки.
+	# «Аллах акбар» убивает сразу вместе со взрывом, без дополнительной задержки.
 	_rpg_dead[victim_id] = true
-	_broadcast_kill(victim_id, victim_id)
+	_broadcast_kill(victim_id, victim_id, false, false)
 
-func _broadcast_kill(victim_id: int, attacker_id: int, ghost: bool = false) -> void:
+func _broadcast_kill(victim_id: int, attacker_id: int, ghost: bool = false, show_death_screen: bool = true) -> void:
 	if multiplayer.has_multiplayer_peer():
-		kill_player.rpc(victim_id, attacker_id, ghost)
+		kill_player.rpc(victim_id, attacker_id, ghost, show_death_screen)
 	else:
-		kill_player(victim_id, attacker_id, ghost)
+		kill_player(victim_id, attacker_id, ghost, show_death_screen)
 
 @rpc("authority", "call_local", "reliable")
-func kill_player(victim_id: int, attacker_id: int, ghost: bool = false) -> void:
+func kill_player(victim_id: int, attacker_id: int, ghost: bool = false, show_death_screen: bool = true) -> void:
 	var victim := get_node_or_null(str(victim_id))
 	if victim == null:
 		return
@@ -732,7 +719,10 @@ func kill_player(victim_id: int, attacker_id: int, ghost: bool = false) -> void:
 		else:
 			if victim.has_method("shake_camera"):
 				victim.shake_camera(11.0, 0.45)
-			_show_death_overlay()
+			# Взрыв от сообщения в чате не показывает надпись про РПГ —
+			# игрока просто разносит.
+			if show_death_screen:
+				_show_death_overlay()
 			if menu:
 				menu.visible = false
 			_hide_gift_popup()
