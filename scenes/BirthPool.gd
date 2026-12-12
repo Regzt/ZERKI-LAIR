@@ -38,31 +38,41 @@ extends StaticBody2D
 ## южнее — перед ними. Совпадает с основанием клыков.
 const TOP_OVERLAY_SORT_LOCAL_Y := -9.75
 
+## Нижняя кромка передней части правого клыка сортируется не по своему
+## свисающему кончику, а по основанию клыка — как и верхний оверлей.
+## Иначе отдельная передняя часть закрывает игрока, который стоит под клыком.
+const CLAW_FRONT_SORT_LOCAL_Y := -9.75
+
 var _inside: Dictionary = {}
 var _check_accum := 0.0
 
 
 func _ready() -> void:
 	# Во время _ready родитель ещё занят добавлением детей, поэтому
-	# reparent нельзя вызывать напрямую — переносим оверлей следующим тиком.
-	_setup_top_overlay.call_deferred()
+	# reparent нельзя вызывать напрямую — переносим оверлеи следующим тиком.
+	_setup_overlays.call_deferred()
 
 
 ## Godot сортирует по Y только прямых детей одного родителя, поэтому
-## верхнюю часть омута недостаточно просто положить в сцену: переносим её
+## оверлеи омута недостаточно просто положить в сцену: переносим их
 ## в мир рядом с игроками и оставляем картинку на прежнем месте.
-func _setup_top_overlay() -> void:
+func _setup_overlays() -> void:
+	_move_overlay_to_world("PoolTop", TOP_OVERLAY_SORT_LOCAL_Y)
+	_move_overlay_to_world("ClawFront", CLAW_FRONT_SORT_LOCAL_Y)
+
+
+func _move_overlay_to_world(node_name: String, sort_local_y: float) -> void:
 	if not is_inside_tree():
 		return
-	var overlay := get_node_or_null("PoolTop") as Sprite2D
+	var overlay := get_node_or_null(node_name) as Sprite2D
 	if overlay == null or overlay.get_parent() != self:
 		return
 	var parent := get_parent()
 	if parent == null:
 		return
 
+	var target_y: float = to_global(Vector2(0.0, sort_local_y)).y
 	overlay.reparent(parent, true)
-	var target_y: float = to_global(Vector2(0.0, TOP_OVERLAY_SORT_LOCAL_Y)).y
 	var delta: float = target_y - overlay.global_position.y
 	overlay.position.y += delta
 	# Компенсируем сдвиг, чтобы текстура осталась пиксель-в-пиксель с базой.

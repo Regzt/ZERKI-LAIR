@@ -23,7 +23,7 @@ offset = Vector2(-2, 4.5)
 
 [node name="ClawFront" type="Sprite2D" parent="." unique_id=1842017733]
 z_as_relative = false
-z_index = 1
+z_index = 0
 texture_filter = 1
 offset = Vector2(21.5, -8)
 texture = ExtResource("1_pool")
