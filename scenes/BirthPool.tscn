@@ -4,10 +4,10 @@
 [ext_resource type="Script" uid="uid://b30ock8gmgtf6" path="res://scenes/BirthPool.gd" id="2_pool"]
 
 [sub_resource type="ConvexPolygonShape2D" id="ConvexPolygonShape2D_pool"]
-points = PackedVector2Array(10.5, -17, 20.5, -17, 22, -10.5, 21, -6.5, 18.5, -3, 13.5, -3, 10, -6.5, 9.5, -11.5)
+points = PackedVector2Array(10.75, -14.125, 18.25, -13.75, 18.875, -11.25, 18.625, -9.125, 17, -6.125, 14.125, -4.875, 10.5, -7.25, 9.5, -11.5)
 
 [sub_resource type="ConvexPolygonShape2D" id="ConvexPolygonShape2D_pool_left"]
-points = PackedVector2Array(-20, -11, -13, -12, -12, -8, -19, -7)
+points = PackedVector2Array(-16.75, -9.5, -12.875, -10.625, -11.5, -7.875, -17.375, -5.875)
 
 [node name="BirthPool" type="StaticBody2D" unique_id=1905053454]
 z_index = -1
@@ -23,10 +23,9 @@ offset = Vector2(-2, 4.5)
 
 [node name="ClawFront" type="Sprite2D" parent="." unique_id=1842017733]
 z_as_relative = false
-z_index = 0
 texture_filter = 1
-offset = Vector2(21.5, -8)
 texture = ExtResource("1_pool")
+offset = Vector2(21.5, -8)
 region_enabled = true
 region_rect = Rect2(47, 8, 17, 23)
 region_filter_clip_enabled = true
