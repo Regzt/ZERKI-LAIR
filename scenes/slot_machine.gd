@@ -180,7 +180,7 @@ func _make_spark_texture() -> Texture2D:
 ## Монетка для фонтана частиц — рисуется попиксельно в маленькую текстуру.
 func _make_coin_texture() -> Texture2D:
 	var n := 32
-	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(n, n, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	var c := Vector2(n * 0.5, n * 0.5)
 	for y in n:
@@ -202,7 +202,7 @@ func _make_coin_texture() -> Texture2D:
 ## Звёздочка для фонтана частиц.
 func _make_star_texture() -> Texture2D:
 	var n := 32
-	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(n, n, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	var c := Vector2(n * 0.5, n * 0.5)
 	var pts := PackedVector2Array()

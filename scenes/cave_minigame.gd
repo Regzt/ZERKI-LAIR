@@ -892,7 +892,7 @@ func _build_textures() -> void:
 
 func _make_light_texture() -> Texture2D:
 	var size := 256
-	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(size, size, false, Image.FORMAT_RGBA8)
 	for y in size:
 		for x in size:
 			var d := Vector2(float(x) - 128.0, float(y) - 128.0).length() / 128.0
@@ -908,7 +908,7 @@ func _make_floor_texture() -> Texture2D:
 	var detail := FastNoiseLite.new()
 	detail.seed = 99
 	detail.frequency = 0.22
-	var img := Image.create(256, 256, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(256, 256, false, Image.FORMAT_RGBA8)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 424242
 	for y in 256:
@@ -927,7 +927,7 @@ func _make_floor_texture() -> Texture2D:
 func _make_rock_texture() -> Texture2D:
 	var w := 128
 	var h := 112
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 777
 	var radii: Array = []

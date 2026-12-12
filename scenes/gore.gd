@@ -119,7 +119,7 @@ func _process(delta: float) -> void:
 			g["vel"] = vel
 
 func _make_blob(size: int, base: Color, edge: Color) -> ImageTexture:
-	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(size, size, false, Image.FORMAT_RGBA8)
 	var c := Vector2(size * 0.5, size * 0.5)
 	var r := size * 0.46
 	for y in size:
@@ -132,7 +132,7 @@ func _make_blob(size: int, base: Color, edge: Color) -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 func _make_gib(size: int) -> ImageTexture:
-	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(size, size, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	var c := Vector2(size * 0.5, size * 0.5)
 	for y in size:

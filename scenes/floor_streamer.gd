@@ -144,7 +144,7 @@ func _world_to_chunk(pos: Vector2) -> Vector2i:
 
 func _make_chunk(key: Vector2i) -> void:
 	_bakes_window += 1
-	var img := Image.create(CHUNK_PX, CHUNK_PX, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(CHUNK_PX, CHUNK_PX, false, Image.FORMAT_RGBA8)
 	var start := key * _cells_per
 	for cy in _cells_per:
 		for cx in _cells_per:

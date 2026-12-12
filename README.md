@@ -1,11 +1,11 @@
 # ZERKI-LAIR (zerki town)
 
 Небольшой 2D-мир с персонажем, чатом, омутом, РПГ-миниигрой и слот-машиной.
-Движок — **Godot 4.7**, рендер — **GL Compatibility**, целевые платформы — Windows и Android.
+Движок — **Godot 4.8**, рендер — **GL Compatibility**, целевые платформы — Windows и Android.
 
 ## Быстрый старт
 
-1. Открыть `project.godot` в Godot 4.7.
+1. Открыть `project.godot` в Godot 4.8.
 2. Нажать **F5** (главная сцена — `scenes/World.tscn`).
 3. Для запуска конкретной сцены открыть её и нажать **F6**.
 

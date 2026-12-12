@@ -135,7 +135,8 @@ func _setup_part_controls() -> void:
 		var y_row := _make_value_row("Y", POSITION_MIN, POSITION_MAX, 1.0, _on_part_axis_changed.bind(info, "y"))
 		var size_row := _make_value_row("Размер", SCALE_MIN, SCALE_MAX, SCALE_STEP, _on_part_scale_changed.bind(info))
 		var rot_row := _make_value_row("Поворот", ROTATION_MIN, ROTATION_MAX, ROTATION_STEP, _on_part_rot_changed.bind(info))
-		rot_row["spin"].suffix = "°"
+		# В Godot 4.8 prefix/suffix у SpinBox устарели — используем format.
+		rot_row["spin"].format = "%d°"
 
 		container.add_child(x_row["row"])
 		container.add_child(y_row["row"])

@@ -17,9 +17,9 @@ android/zerki-town-release.apk
 
 | Что | Где |
 |---|---|
-| Godot 4.7.2 + шаблоны экспорта | `D:\SteamLibrary\steamapps\common\Godot Engine\` |
+| Godot 4.8 + шаблоны экспорта | `D:\SteamLibrary\steamapps\common\Godot Engine\` |
 | JDK 17 (нужен Godot для подписи) | `D:\Android\jdk17` |
-| Android SDK (platform-tools + build-tools 35/36) | `D:\Android\Sdk` |
+| Android SDK (platform-tools + build-tools) | `%LOCALAPPDATA%\Android\Sdk` (скрипт также проверяет `D:\Android\Sdk`) |
 | Debug-ключ подписи | `D:\SteamLibrary\steamapps\common\Godot Engine\editor_data\keystores\debug.keystore` |
 | Скрипт сборки | `tools\export_android.ps1` |
 | Кнопка-обёртка для двойного клика | `tools\build_android.bat` |
@@ -59,18 +59,18 @@ powershell -ExecutionPolicy Bypass -File tools\export_android.ps1 -Install
 
 ## Способ 2: сборка руками в редакторе Godot
 
-1. Открыть проект в Godot 4.7.
+1. Открыть проект в Godot 4.8.
 2. Меню **Проект → Экспорт…** (Project → Export).
 3. Выбрать пресет **Android** (он уже настроен: пакет, версия, иконки, arm64).
 4. Проверить, что внизу нет красных ошибок. Если пишет про Java SDK / Android SDK —
    открыть **Редактор → Настройки редактора → Экспорт → Android** и указать:
    - `Java SDK Path` → `D:/Android/jdk17`
-   - `Android SDK Path` → `D:/Android/Sdk`
+   - `Android SDK Path` → `C:/Users/<user>/AppData/Local/Android/Sdk` (или `D:/Android/Sdk`, если он там)
 5. Нажать **Экспорт проекта…** (Export Project…), выбрать путь `android/zerki-town-release.apk`.
 6. Снять галочку **«Экспорт с отладкой»** (Export With Debug), если нужна release-версия.
 
 Если Godot ругается, что не хватает **export templates** — их ставит
-**Редактор → Управление шаблонами экспорта** (скачать версию 4.7.2).
+**Редактор → Управление шаблонами экспорта** (скачать версию 4.8).
 
 ---
 
@@ -81,7 +81,7 @@ powershell -ExecutionPolicy Bypass -File tools\export_android.ps1 -Install
 2. Подключить кабель, разрешить отладку на экране телефона.
 3. Запустить сборку с флагом `-Install` (см. выше) или вручную:
    ```powershell
-   D:\Android\Sdk\platform-tools\adb.exe install -r android\zerki-town-release.apk
+   %LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe install -r android\zerki-town-release.apk
    ```
 
 **Вариант Б — без кабеля:** скинуть APK на телефон (Telegram «Избранное», облако, кабель),
@@ -142,7 +142,7 @@ Gradle-шаблона (`android/build` в проекте). Для тестов �
 | Сообщение | Что делать |
 |---|---|
 | `Требуется указать верный путь к Java SDK` | Прописать `D:/Android/jdk17` в настройках редактора (Экспорт → Android). JDK 8/11 не подойдёт, нужен 17. |
-| `Неверный путь к Android SDK... каталог «build-tools» отсутствует` | Прописать `D:/Android/Sdk`. Если папки нет — переустановить компоненты: `D:\Android\Sdk\cmdline-tools\latest\bin\sdkmanager.bat "platform-tools" "build-tools;36.0.0"` |
+| `Неверный путь к Android SDK... каталог «build-tools» отсутствует` | Прописать `%LOCALAPPDATA%/Android/Sdk` (или `D:/Android/Sdk`) в настройках редактора. Если папки нет — переустановить компоненты: `%LOCALAPPDATA%\Android\Sdk\cmdline-tools\latest\bin\sdkmanager.bat "platform-tools" "build-tools;36.0.0"` |
 | `Не удалось найти хранилище ключей релиза` | Не найден файл ключа из пресета. Скрипт решает это сам через переменные `GODOT_ANDROID_KEYSTORE_RELEASE_*`. В редакторе — указать существующий `.keystore` в окне экспорта. |
 | `Unable to open Android 'build-tools' directory` | То же: неверный путь к Android SDK. |
 | APK собрался, но не ставится | Удалить старую версию приложения (другой ключ подписи) или проверить, что телефон на Android 7+. |

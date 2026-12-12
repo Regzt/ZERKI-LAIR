@@ -1,5 +1,5 @@
 ﻿<#
-Сборка APK для Android (Godot 4.7, Windows)
+Сборка APK для Android (Godot 4.8, Windows)
 
 Примеры:
   powershell -ExecutionPolicy Bypass -File tools\export_android.ps1
@@ -22,7 +22,10 @@ $ErrorActionPreference = 'Stop'
 $Godot     = "D:\SteamLibrary\steamapps\common\Godot Engine\godot.windows.opt.tools.64.exe"
 $GodotData = "D:\SteamLibrary\steamapps\common\Godot Engine\editor_data"
 $Jdk       = "D:\Android\jdk17"
-$Sdk       = "D:\Android\Sdk"
+# Android SDK на разных машинах лежит либо в D:\Android\Sdk, либо в профиле пользователя.
+$SdkCandidates = @("D:\Android\Sdk", "$env:LOCALAPPDATA\Android\Sdk")
+$Sdk       = $SdkCandidates | Where-Object { Test-Path -LiteralPath (Join-Path $_ "build-tools") } | Select-Object -First 1
+if (-not $Sdk) { throw "Не найден Android SDK. Проверь пути: $($SdkCandidates -join ', ')" }
 $DebugKeystore = "$GodotData\keystores\debug.keystore"
 
 # Ключ для публикации в Google Play (как создать — см. ANDROID_EXPORT.md)
@@ -61,8 +64,8 @@ if ($PlayKey) {
 }
 
 # ---------- пути к SDK/JDK в настройках редактора ----------
-# Godot читает их из editor_settings-4.7.tres, поэтому прописываем перед сборкой.
-$Settings = "$GodotData\editor_settings-4.7.tres"
+# Godot читает их из editor_settings-4.8.tres, поэтому прописываем перед сборкой.
+$Settings = "$GodotData\editor_settings-4.8.tres"
 if (Test-Path $Settings) {
     $txt = Get-Content $Settings -Raw
     $txt = [regex]::Replace($txt, 'export/android/java_sdk_path\s*=\s*"[^"]*"',    'export/android/java_sdk_path = "' + ($Jdk -replace '\\','/') + '"')
