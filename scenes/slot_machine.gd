@@ -19,9 +19,9 @@ const SPIN_COST := 10
 
 ## Шансы в процентах (можно ставить любые числа).
 const CHANCE_NOTHING := 90.0   # ничего не выпало
-const CHANCE_REFUND := 5.0     # вернулась ставка
-const CHANCE_BIG := 4.0        # большой выигрыш
-const CHANCE_JACKPOT := 1.0    # джекпот
+const CHANCE_REFUND := 9.0     # вернулась ставка
+const CHANCE_BIG := 1.999        # большой выигрыш
+const CHANCE_JACKPOT := 0.001    # джекпот
 
 ## Сколько монет начисляется при выигрыше (сверх списанной ставки).
 const PAYOUT_REFUND := 10      # возврат ставки
