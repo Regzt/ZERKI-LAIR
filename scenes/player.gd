@@ -15,17 +15,8 @@ const PARRY_COOLDOWN := 1.6
 ## Слой стенок арены: призрак проходит сквозь всё, кроме них.
 const ARENA_WALL_LAYER := 16
 
-## Шейдер, который прячет тело ниже уровня воды (омут рождения).
+## Шейдер прячет тело под водой: погружённая часть растворяется в воде омута.
 const WATER_CLIP_SHADER := preload("res://shaders/water_clip.gdshader")
-## Брызги и круги на воде: процедурный эффект без лишних ассетов.
-const WATER_SPLASH_SCRIPT := preload("res://scenes/WaterSplash.gd")
-## Через сколько мировых пикселей пути по воде появляется новый круг от шагов.
-const WATER_STEP_DISTANCE := 34.0
-## Срез держится в пределах ±8 мировых пикселей от центра тела.
-## Так погружение всегда выглядит как треть–половина, независимо
-## от размера чаши и того, где именно в ней стоит игрок.
-const WATER_SINK_MAX_CUT := -8.0
-const WATER_SINK_MIN_CUT := 8.0
 
 @export var interact_distance: float = 100.0
 var is_hovered: bool = false 
@@ -93,17 +84,7 @@ var _default_mask: int = 1
 
 # --- Погружение в воду (омут рождения) ---
 var _water_zones: Dictionary = {}
-var _water_surface: float = INF
 var _water_material: ShaderMaterial = null
-## Мировая Y видимой кромки воды (после ограничения глубины погружения).
-var _water_line_y: float = 0.0
-## Дочерний узел с брызгами: круги и капли на поверхности воды.
-var _water_splash: Node2D = null
-## Накопленный путь для кругов от шагов и фаза покачивания на воде.
-var _water_step_accum: float = 0.0
-var _water_bob_time: float = 0.0
-var _splash_last_world: Vector2 = Vector2.ZERO
-var _splash_pos_ready: bool = false
 
 # --- Настройки зума ---
 var zoom_hold_speed: float = 2.0 
@@ -185,7 +166,6 @@ func _ready() -> void:
 		interact_area.input_event.connect(_on_interact_area_input_event)
 
 	_cache_emotion_visuals()
-	_setup_water_splash()
 
 ## Игрок сейчас набирает сообщение в поле чата?
 ## Проверяем именно фокус ввода, а не видимость пузыря над головой.
@@ -258,8 +238,6 @@ func _physics_process(delta: float) -> void:
 
 func _process(delta: float) -> void:
 	_update_water_line()
-	if not _water_zones.is_empty() and not is_dead:
-		_update_water_motion(delta)
 
 	if is_dead and not is_ghost:
 		_stop_walk_animation()
@@ -1125,30 +1103,13 @@ func shake_camera(strength: float, duration: float) -> void:
 # ==========================================
 # ВОДА (ОМУТ РОЖДЕНИЯ)
 # ==========================================
-## Брызги — дочерний узел игрока: так их масштаб и позиция совпадают с телом.
-func _setup_water_splash() -> void:
-	if _water_splash != null:
-		return
-	_water_splash = WATER_SPLASH_SCRIPT.new()
-	_water_splash.name = "WaterSplash"
-	# Брызги рисуем перед спрайтом персонажа: капли должны быть видны
-	# на теле, а не прятаться за ним. Круги при этом рисуются только
-	# передней половиной (см. _draw), поэтому грудь они не перечёркивают.
-	# (узел добавлен последним — он и так поверх тела)
-	add_child(_water_splash)
-	# До первого всплеска рисовать нечего — не тратим кадры впустую.
-	_water_splash.set_process(false)
-
-## Бассейн сообщает игроку, что он стоит в воде, и где линия поверхности.
-func set_water_level(zone: Node, level_y: float) -> void:
-	var was_empty: bool = _water_zones.is_empty()
-	_water_zones[zone] = level_y
+## Бассейн сообщает игроку, что он стоит в воде.
+func set_water_level(zone: Node) -> void:
+	_water_zones[zone] = true
 	_refresh_water_level()
-	if was_empty:
-		_splash_pos_ready = false
-		_water_step_accum = 0.0
-		_water_bob_time = 0.0
-		_emit_water_splash(1.0)
+	if _water_material != null and zone.has_method("get_water_zone_world"):
+		_set_water_zone(zone.get_water_zone_world())
+	_update_water_line()
 
 ## Игрок вышел из воды — возвращаем обычный вид.
 func clear_water_level(zone: Node) -> void:
@@ -1156,90 +1117,45 @@ func clear_water_level(zone: Node) -> void:
 		return
 	_water_zones.erase(zone)
 	_refresh_water_level()
-	if _water_zones.is_empty():
-		# Небольшой всплеск на кромке, из которой игрок только что вышел.
-		_emit_water_splash(0.5)
-		_stop_water_bob()
 
 func _refresh_water_level() -> void:
 	if _water_zones.is_empty():
-		_water_surface = INF
 		_set_water_material(null)
 		return
-	_water_surface = INF
-	for y in _water_zones.values():
-		_water_surface = minf(_water_surface, float(y))
 	if _water_material == null:
 		_water_material = ShaderMaterial.new()
 		_water_material.shader = WATER_CLIP_SHADER
 	_set_water_material(_water_material)
 	_update_water_line()
 
-## Линия воды едет вместе с игроком, но погружение ограничено примерно
-## третью–половиной тела, чтобы персонаж не исчезал целиком в глубокой чаше.
+## Полигон кислоты в мировых координатах: тело тонируется только там,
+## где реально находится зелёная зона омута. Нога, шагнувшая на борт,
+## остаётся обычной.
+func _set_water_zone(points: Array) -> void:
+	if _water_material == null:
+		return
+	var packed: Array = []
+	for point in points:
+		packed.append(point)
+	# Шейдер объявляет массив фиксированной длины — добиваем последней точкой.
+	var fill: Vector2 = points[0] if not points.is_empty() else Vector2.ZERO
+	while packed.size() < 20:
+		packed.append(fill)
+	_water_material.set_shader_parameter("zone_points", packed)
+	_water_material.set_shader_parameter("zone_count", points.size())
+
+## Линия воды зависит от того, насколько глубоко игрок зашёл в омут:
+## у кромки вода едва закрывает ступни, в центре — доходит до глаз.
+## Спуск получается плавным и «ступенчатым», как по лестнице, без
+## отдельной анимации персонажа.
 func _update_water_line() -> void:
 	if _water_material == null or _water_zones.is_empty():
 		return
-	_water_line_y = clampf(
-		_water_surface,
-		global_position.y + WATER_SINK_MAX_CUT,
-		global_position.y + WATER_SINK_MIN_CUT
-	)
-	_water_material.set_shader_parameter("water_level_y", _water_line_y)
-	_update_splash_position()
-
-## Брызги держим ровно на видимой кромке воды — там, где шейдер режет тело.
-func _update_splash_position() -> void:
-	if _water_splash == null:
-		return
-	var world_scale: float = maxf(absf(global_scale.y), 0.001)
-	_water_splash.position.y = (_water_line_y - global_position.y) / world_scale
-
-## Всплеск на текущей кромке воды.
-func _emit_water_splash(strength: float) -> void:
-	if _water_splash == null:
-		return
-	_update_splash_position()
-	_water_splash.splash(strength)
-
-## Лёгкое покачивание на воде и круги от шагов.
-func _update_water_motion(delta: float) -> void:
-	# Тело медленно приподнимается и опускается, как на волне.
-	_water_bob_time += delta
-	if preview != null:
-		preview.position.y = (
-			sin(_water_bob_time * 2.3) * 0.42
-			+ sin(_water_bob_time * 3.7 + 1.3) * 0.12
-		)
-
-	# Круги считаем по пройденному пути, а не по скорости: так эффект
-	# одинаково работает и для своего игрока, и для чужих (их двигает сеть).
-	if not _splash_pos_ready:
-		_splash_last_world = global_position
-		_splash_pos_ready = true
-		return
-	var moved: float = global_position.distance_to(_splash_last_world)
-	_splash_last_world = global_position
-	# Резкий скачок — это телепорт/лаг сети, а не шаг по воде.
-	if moved > 32.0:
-		return
-	_water_step_accum += moved
-	if _water_step_accum < WATER_STEP_DISTANCE:
-		return
-	_water_step_accum = 0.0
-	if _water_splash == null:
-		return
-	var strength: float = 0.35
-	if is_local and _dash_left > 0.0:
-		strength = 1.0
-	_update_splash_position()
-	_water_splash.step(strength)
-
-## Возвращает тело в обычную позу при выходе из воды.
-func _stop_water_bob() -> void:
-	_water_bob_time = 0.0
-	if preview != null:
-		preview.position.y = 0.0
+	var offset := 0.0
+	for zone in _water_zones:
+		if zone.has_method("water_line_offset"):
+			offset = maxf(offset, zone.water_line_offset(global_position))
+	_water_material.set_shader_parameter("water_level_y", global_position.y + offset)
 
 ## Ставит/снимает шейдер на все спрайты тела (глаза, одежду, хвост и т.д.).
 func _set_water_material(mat: Material) -> void:

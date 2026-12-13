@@ -51,8 +51,8 @@ tile_set = SubResource("TileSet_0uv0p")
 [node name="Pull" type="StaticBody2D" parent="." unique_id=1221608753]
 
 [node name="BirthPool" parent="." unique_id=1905053454 instance=ExtResource("4_hlk0d")]
-y_sort_enabled = true
 position = Vector2(-546, -421)
+scale = Vector2(16, 16)
 
 [node name="CanvasLayer" type="CanvasLayer" parent="." unique_id=962310301]
 layer = 100

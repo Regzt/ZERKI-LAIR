@@ -1,7 +1,11 @@
-[gd_scene format=3 uid="uid://bwexx3lj5b0r8"]
+[gd_scene load_steps=5 format=3 uid="uid://bwexx3lj5b0r8"]
 
 [ext_resource type="Texture2D" uid="uid://dh63flwfqqlen" path="res://assets/world/vszkoe/pull.png" id="1_pool"]
 [ext_resource type="Script" uid="uid://b30ock8gmgtf6" path="res://scenes/BirthPool.gd" id="2_pool"]
+[ext_resource type="Shader" path="res://shaders/pool_water.gdshader" id="3_pool_water"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_pool_water"]
+shader = ExtResource("3_pool_water")
 
 [sub_resource type="ConvexPolygonShape2D" id="ConvexPolygonShape2D_pool"]
 points = PackedVector2Array(10.75, -14.125, 18.25, -13.75, 18.875, -11.25, 18.625, -9.125, 17, -6.125, 14.125, -4.875, 10.5, -7.25, 9.5, -11.5)
@@ -17,6 +21,7 @@ collision_mask = 0
 script = ExtResource("2_pool")
 
 [node name="Sprite2D" type="Sprite2D" parent="." unique_id=43538086]
+material = SubResource("ShaderMaterial_pool_water")
 texture_filter = 1
 texture = ExtResource("1_pool")
 offset = Vector2(-2, 4.5)

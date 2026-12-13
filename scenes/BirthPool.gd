@@ -29,9 +29,14 @@ extends StaticBody2D
 	Vector2(-18.2, -2.3),
 ])
 
-## Локальная высота поверхности воды: ниже этой линии тело игрока
-## прячется, и он выглядит погружённым в воду.
-@export var water_level_y: float = 4.0
+## Насколько глубоко игрок зашёл в кислоту (0 — у кромки, 1 — в глубине).
+## Глубина растёт от края к центру омута, поэтому персонаж погружается
+## постепенно, «по ступенькам», без отдельной анимации.
+const WATER_EDGE_DEPTH := 130.0
+## Мировая линия воды относительно origin игрока: у кромки она проходит
+## на уровне ступней, в самом глубоком месте — почти на уровне глаз.
+const WATER_LINE_EDGE := 42.0
+const WATER_LINE_DEEP := -26.0
 
 ## Локальная Y-линия, по которой верхняя часть омута (клыки и северный
 ## борт) сортируется с игроком. Игрок севернее линии рисуется за клыками,
@@ -42,6 +47,12 @@ const TOP_OVERLAY_SORT_LOCAL_Y := -9.75
 ## свисающему кончику, а по основанию клыка — как и верхний оверлей.
 ## Иначе отдельная передняя часть закрывает игрока, который стоит под клыком.
 const CLAW_FRONT_SORT_LOCAL_Y := -9.75
+
+## Точка на теле игрока, по которой проверяется, стоит ли он в кислоте:
+## чуть ниже центра спрайта (примерно колени), а не сам центр. Так вода
+## включается, когда ноги уже реально стоят в зелёной жиже, но персонаж
+## ещё не «проваливается» ногами в тёмный борт чаши.
+const WATER_PROBE_OFFSET := Vector2(0.0, 24.0)
 
 var _inside: Dictionary = {}
 var _check_accum := 0.0
@@ -94,15 +105,50 @@ func _process(delta: float) -> void:
 	for p in get_tree().get_nodes_in_group("players"):
 		if not (p is Node2D):
 			continue
-		var in_water: bool = Geometry2D.is_point_in_polygon(to_local(p.global_position), water_zone)
+		var probe: Vector2 = p.global_position + WATER_PROBE_OFFSET
+		var in_water: bool = Geometry2D.is_point_in_polygon(to_local(probe), water_zone)
 		if in_water == bool(_inside.get(p, false)):
 			continue
 		_inside[p] = in_water
 		if in_water:
 			if p.has_method("set_water_level"):
-				p.set_water_level(self, _surface_world_y())
+				p.set_water_level(self)
 		elif p.has_method("clear_water_level"):
 			p.clear_water_level(self)
 
-func _surface_world_y() -> float:
-	return to_global(Vector2(0.0, water_level_y)).y
+## Полигон кислоты в мировых координатах — чтобы шейдер игрока тонировал
+## только ту часть тела, что реально находится над зелёной зоной омута.
+func get_water_zone_world() -> Array:
+	var points: Array = []
+	for point in water_zone:
+		points.append(to_global(point))
+	return points
+
+## Насколько глубоко игрок стоит в воде: 0 у кромки, 1 в самом глубоком месте.
+## Считаем расстояние до ближайшего края зелёной зоны, поэтому спуск в омут
+## с любой стороны плавный, как по ступенькам.
+func water_depth(world_pos: Vector2) -> float:
+	var local := to_local(world_pos)
+	var nearest := INF
+	var count := water_zone.size()
+	for i in count:
+		var a := water_zone[i]
+		var b := water_zone[(i + 1) % count]
+		nearest = minf(nearest, _segment_distance(local, a, b))
+	var scale := maxf(absf(global_scale.x), absf(global_scale.y))
+	return clampf(nearest * scale / WATER_EDGE_DEPTH, 0.0, 1.0)
+
+## Y-линия воды относительно origin игрока (в мировых пикселях).
+## У кромки — на уровне ступней, в глубине — почти на уровне глаз.
+func water_line_offset(world_pos: Vector2) -> float:
+	var depth := water_depth(world_pos)
+	depth = depth * depth * (3.0 - 2.0 * depth)
+	return lerpf(WATER_LINE_EDGE, WATER_LINE_DEEP, depth)
+
+func _segment_distance(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab := b - a
+	var len_squared := ab.length_squared()
+	if len_squared <= 0.0001:
+		return p.distance_to(a)
+	var t := clampf((p - a).dot(ab) / len_squared, 0.0, 1.0)
+	return p.distance_to(a + ab * t)
